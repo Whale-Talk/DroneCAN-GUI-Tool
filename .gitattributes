@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.can binary
+*.png binary
+*.ico binary

@@ -1,0 +1,25 @@
+[package]
+name = "dronecan-gui-tool"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "An independent Rust desktop GUI for DroneCAN diagnostics"
+repository = "https://github.com/Whale-Talk/DroneCAN-GUI-Tool"
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui-phosphor = "0.10"
+rfd = "0.15"
+png = { version = "0.17", optional = true }
+serialport = { version = "4.7", default-features = false }
+socket2 = "0.6"
+half = "2.6"
+
+[features]
+preview = ["dep:png"]
+
+[profile.release]
+strip = true
+
+[target."cfg(windows)".build-dependencies]
+winresource = { version = "0.1", default-features = false }
