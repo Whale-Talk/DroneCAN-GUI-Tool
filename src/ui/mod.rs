@@ -1,3 +1,4 @@
+mod messages;
 mod style;
 mod views;
 use dronecan_gui_tool::{
@@ -43,7 +44,9 @@ pub struct App {
     filter: String,
     search: String,
     signal: String,
-    frozen: Option<Vec<crate::ui::views::DisplayRow>>,
+    frozen: Option<Vec<dronecan_gui_tool::model::Row>>,
+    message_tab: usize,
+    light_messages: bool,
     node_filter: Option<u8>,
     setup: bool,
     serial: bool,
@@ -75,6 +78,8 @@ impl App {
             search: String::new(),
             signal: String::new(),
             frozen: None,
+            message_tab: 0,
+            light_messages: false,
             node_filter: None,
             setup: false,
             serial: true,
@@ -117,6 +122,7 @@ impl App {
         self.monitor = Monitor::default();
         self.selected = 0;
         self.search.clear();
+        self.message_tab = 0;
         self.filter.clear();
         self.signal.clear();
         self.node_filter = None;
@@ -372,67 +378,52 @@ impl App {
         self.setup &= open;
     }
 
+    fn navigate(&mut self, page: usize) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.filter.clear();
+        self.node_filter = None;
+        self.frozen = None;
+        self.message_tab = 0;
+    }
+
     fn chrome(&mut self, ui: &mut Ui, r: Rect, nav: f32) {
         let w = r.width();
         let h = r.height();
-        fill(ui, rect(0., 0., nav, h), 0, NAV);
-        mark(ui, pos2(36., 42.), 0.94);
+        let compact = nav < 190.;
+        let left = if compact { 20. } else { 28. };
+        line(ui, nav - 1., 0., nav - 1., h, BORDER);
+        mark(ui, pos2(left + 12., 33.), 0.88);
         strong(
             ui,
-            64.,
-            31.,
+            left + 38.,
+            32.,
             "DroneCAN",
-            if nav < 180. { 17. } else { 19. },
-            WHITE,
+            if compact { 18. } else { 20. },
+            INK,
         );
-        text(ui, 65., 55., "G U I   T O O L", 11., DIM);
-        let muted = Color32::from_rgb(126, 151, 174);
-        text(ui, 24., 106., "工作区", 12., muted);
+
         for (i, (icon, title)) in PAGES.iter().enumerate() {
-            let rr = rect(13., 128. + i as f32 * 50., nav - 26., 42.);
-            let response = hit(ui, rr, ("page", i));
-            if response.clicked() && i != self.page {
-                self.page = i;
-                self.filter.clear();
-                self.node_filter = None;
-                self.frozen = None;
+            let rr = rect(left - 12., 85. + i as f32 * 52., nav - 2. * left + 24., 46.);
+            let res = hit(ui, rr, ("page", i));
+            if res.clicked() {
+                self.navigate(i);
             }
-            let active = self.page == i;
-            if active || response.hovered() {
-                fill(
-                    ui,
-                    rr,
-                    7,
-                    if active {
-                        Color32::from_rgb(25, 67, 76)
-                    } else {
-                        Color32::from_rgb(32, 50, 69)
-                    },
-                );
+            if res.hovered() {
+                fill(ui, rr, 24, LIGHT);
             }
-            let c = if active { MINT } else { DIM };
-            center(ui, pos2(36., rr.center().y), icon, 21., c);
-            text(
-                ui,
-                59.,
-                rr.center().y,
-                title,
-                15.,
-                if active { WHITE } else { DIM },
-            );
-            if active {
-                dot(ui, pos2(nav - 30., rr.center().y), 3., MINT);
+            let cy = rr.center().y;
+            center(ui, pos2(left + 12., cy), icon, 25., INK);
+            if self.page == i {
+                strong(ui, left + 41., cy, title, 17., INK);
+                dot(ui, pos2(rr.right() - 16., cy), 3.3, INK);
+            } else {
+                text(ui, left + 41., cy, title, 16., TEXT);
             }
         }
-        line(
-            ui,
-            22.,
-            394.,
-            nav - 22.,
-            394.,
-            Color32::from_rgb(48, 66, 85),
-        );
-        text(ui, 24., 422., "数据源", 12., muted);
+        line(ui, left, 367., nav - left, 367., BORDER);
         for (i, (ic, name)) in [
             (ico::FOLDER_OPEN, "打开日志"),
             (ico::DOWNLOAD_SIMPLE, "导出日志"),
@@ -441,15 +432,20 @@ impl App {
         .iter()
         .enumerate()
         {
-            let rr = rect(13., 442. + i as f32 * 43., nav - 26., 39.);
+            let rr = rect(
+                left - 12.,
+                388. + i as f32 * 47.,
+                nav - 2. * left + 24.,
+                42.,
+            );
             let res = hit(ui, rr, ("file", i));
             let enabled = i == 1 || self.link.is_none();
-            let c = if enabled { DIM } else { muted };
             if res.hovered() && enabled {
-                fill(ui, rr, 7, Color32::from_rgb(32, 50, 69));
+                fill(ui, rr, 22, LIGHT);
             }
-            center(ui, pos2(36., rr.center().y), ic, 20., c);
-            text(ui, 59., rr.center().y, name, 14., c);
+            let c = if enabled { TEXT } else { MUTED };
+            center(ui, pos2(left + 12., rr.center().y), ic, 22., c);
+            text(ui, left + 41., rr.center().y, name, 15., c);
             if res.clicked() {
                 if !enabled {
                     self.toast("请先断开设备连接");
@@ -462,69 +458,67 @@ impl App {
                 }
             }
         }
-        let sy = h - 138.;
-        let src = rect(14., sy, nav - 28., 80.);
-        fill(ui, src, 8, Color32::from_rgb(27, 46, 65));
-        dot(
+        let sy = h - 86.;
+        line(ui, left, sy - 42., nav - left, sy - 42., BORDER);
+        let p = pos2(left + 15., sy);
+        dot(ui, p, 18., INK);
+        center(
             ui,
-            pos2(32., sy + 23.),
-            4.,
-            if self.ready || !self.replay.frames.is_empty() {
-                MINT
+            p,
+            if self.link.is_some() {
+                ico::PLUGS_CONNECTED
             } else {
-                DIM
+                ico::WAVE_SINE
             },
+            22.,
+            WHITE,
         );
         clip(
             ui,
-            rect(44., sy + 8., nav - 69., 30.),
+            rect(left + 45., sy - 23., nav - left - 56., 24.),
             &self.source,
             14.,
-            WHITE,
+            INK,
         );
+        let desc = if self.replay.demo {
+            "离线演示"
+        } else if self.ready {
+            "设备已连接"
+        } else if self.link.is_some() {
+            "正在连接…"
+        } else if self.replay.frames.is_empty() {
+            "无实时数据"
+        } else {
+            "本地回放"
+        };
+        text(ui, left + 45., sy + 12., desc, 12., MUTED);
         text(
             ui,
-            28.,
-            sy + 54.,
-            if self.replay.demo {
-                "离线演示  ·  循环播放"
-            } else if self.link.is_some() {
-                if self.ready {
-                    "设备已连接"
-                } else {
-                    "正在连接…"
-                }
-            } else if self.replay.frames.is_empty() {
-                "无实时数据"
-            } else {
-                "本地日志回放"
-            },
+            left,
+            h - 24.,
+            concat!("GUI Tool   v", env!("CARGO_PKG_VERSION")),
             12.,
-            DIM,
+            MUTED,
         );
-        text(ui, 23., h - 28., "v0.1.0", 12., muted);
-        right(ui, nav - 23., h - 28., "Rust", 12., muted);
 
-        fill(ui, rect(nav, 0., w - nav, 72.), 0, WHITE);
-        line(ui, nav, 72., w, 72., BORDER);
-        strong(ui, nav + 25., 36., PAGES[self.page].1, 22., INK);
-        let (state, color, bg) = if self.replay.demo {
-            ("演示模式", TEAL, TINT)
+        line(ui, nav, 67., w, 67., BORDER);
+        strong(ui, nav + 24., 33., PAGES[self.page].1, 22., INK);
+        let state = if self.replay.demo {
+            "演示模式"
         } else if !self.replay.frames.is_empty() {
-            ("日志回放", BLUE, Color32::from_rgb(233, 241, 255))
+            "日志回放"
         } else if self.ready {
-            ("已连接", TEAL, TINT)
+            "已连接"
         } else if self.link.is_some() {
-            ("连接中", ORANGE, LIGHT)
+            "连接中"
         } else {
-            ("已断开", MUTED, LIGHT)
+            "已断开"
         };
-        fill(ui, rect(nav + 132., 23., 87., 26.), 13, bg);
-        dot(ui, pos2(nav + 146., 36.), 3.5, color);
-        text(ui, nav + 156., 36., state, 13., color);
+        line(ui, nav + 130., 23., nav + 130., 43., BORDER);
+        text(ui, nav + 147., 34., state, 14., MUTED);
         if !self.replay.frames.is_empty() {
             let done = self.replay.index == self.replay.frames.len() && !self.replay.demo;
-            if button(ui, rect(w - 290., 18., 38., 36.), ico::REWIND, "", false)
+            if button(ui, rect(w - 292., 15., 38., 38.), ico::REWIND, "", false)
                 .on_hover_text("从头回放")
                 .clicked()
             {
@@ -533,7 +527,7 @@ impl App {
             let stopped = self.replay.paused;
             if button(
                 ui,
-                rect(w - 244., 18., 92., 36.),
+                rect(w - 246., 15., 92., 38.),
                 if stopped { ico::PLAY } else { ico::PAUSE },
                 if done {
                     "重播"
@@ -555,7 +549,7 @@ impl App {
         }
         if button(
             ui,
-            rect(w - 140., 18., 116., 36.),
+            rect(w - 142., 15., 118., 38.),
             if self.link.is_some() {
                 ico::GEAR_SIX
             } else {
@@ -575,42 +569,52 @@ impl App {
             }
             self.setup = true;
         }
+
         let m = &self.monitor;
-        fill(ui, rect(nav, h - 34., w - nav, 34.), 0, WHITE);
-        line(ui, nav, h - 34., w, h - 34., BORDER);
-        text(ui, nav + 23., h - 17., "DroneCAN v0", 12., TEXT);
-        text(
+        let cy = h - 18.;
+        line(ui, nav, h - 36., w, h - 36., BORDER);
+        text(ui, nav + 22., cy, "DroneCAN v0", 12.5, TEXT);
+        let identity = match m.local {
+            Some(id) => format!("本地节点 #{id}"),
+            None if self.link.is_some() => "匿名监听".into(),
+            _ => "离线查看".into(),
+        };
+        text(ui, nav + 133., cy, identity, 12.5, MUTED);
+        line(ui, nav + 230., cy - 7., nav + 230., cy + 7., BORDER);
+        mono(
             ui,
-            nav + 143.,
-            h - 17.,
-            match m.local {
-                Some(id) => format!("本地节点 #{id}"),
-                None if self.link.is_some() => "匿名监听".into(),
-                _ => "离线查看".into(),
-            },
-            12.,
-            MUTED,
+            nav + 249.,
+            cy,
+            format!("RX {}   TX {}", m.received, m.sent),
+            13.,
+            TEXT,
         );
-        text(
+        let error_color = if m.errors + m.dropped > 0 {
+            ORANGE
+        } else {
+            MUTED
+        };
+        right(
             ui,
-            nav + 258.,
-            h - 17.,
-            format!(
-                "RX  {}     TX  {}      异常  {}     丢帧  {}",
-                m.received, m.sent, m.errors, m.dropped
-            ),
-            12.,
-            if m.errors + m.dropped > 0 {
-                ORANGE
-            } else {
-                MUTED
-            },
+            w - 276.,
+            cy,
+            format!("异常 {}    丢帧 {}", m.errors, m.dropped),
+            12.5,
+            error_color,
         );
         right(
             ui,
-            w - 24.,
-            h - 17.,
-            format!("{}  {}", ico::CLOCK, duration(m.now as u32)),
+            w - 142.,
+            cy,
+            format!("{}   {} 帧/秒", ico::PULSE, m.rate),
+            13.,
+            TEXT,
+        );
+        right(
+            ui,
+            w - 22.,
+            cy,
+            format!("{}   {}", ico::CLOCK, duration(m.now as u32)),
             13.,
             TEXT,
         );
@@ -632,13 +636,13 @@ impl App {
         self.advance(if self.link.is_some() { dt } else { dt.min(0.2) });
         CentralPanel::default().frame(egui_frame()).show(ctx, |ui| {
             let r = ui.max_rect();
-            let nav = if r.width() < 1210. { 169. } else { 192. };
+            let nav = if r.width() < 1210. { 178. } else { 206. };
             self.chrome(ui, r, nav);
-            let content = rect(nav + 22., 92., r.width() - nav - 44., r.height() - 144.);
+            let content = rect(nav, 68., r.width() - nav, r.height() - 104.);
             match self.page {
                 0 => self.dashboard(ui, content),
                 1 | 4 => self.messages(ui, content),
-                2 => self.chart(ui, content, true),
+                2 => self.chart(ui, content),
                 _ => self.parameters(ui, content),
             }
         });
@@ -651,7 +655,7 @@ impl App {
                 .anchor(Align2::CENTER_BOTTOM, vec2(0., -47.))
                 .show(ctx, |ui| {
                     Frame::new()
-                        .fill(NAV)
+                        .fill(INK)
                         .corner_radius(7)
                         .inner_margin(12)
                         .show(ui, |ui| {
@@ -666,7 +670,7 @@ impl App {
 }
 
 fn egui_frame() -> Frame {
-    Frame::new().fill(BG)
+    Frame::new().fill(WHITE)
 }
 
 #[cfg(feature = "preview")]

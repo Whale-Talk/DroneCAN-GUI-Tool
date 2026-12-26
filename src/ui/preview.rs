@@ -8,6 +8,7 @@ impl App {
         };
         if self.count == 0 {
             self.replay.paused = true;
+            self.light_messages = std::env::var("DRONECAN_LIGHT").is_ok_and(|value| value == "1");
             if let Ok(page) = std::env::var("DRONECAN_PAGE") {
                 self.page = page.parse().unwrap_or(0);
             }

@@ -5,7 +5,6 @@ fn pixel(x: f32, y: f32) -> [u8; 4] {
     if (x.abs() - 22.).max(0.).hypot((y.abs() - 22.).max(0.)) > 10. {
         return [0; 4];
     }
-    let teal = [72, 223, 193, 255];
     let line = |ax: f32, ay: f32, bx: f32, by: f32| {
         let dx = bx - ax;
         let dy = by - ay;
@@ -14,15 +13,15 @@ fn pixel(x: f32, y: f32) -> [u8; 4] {
     };
     let s = x.signum();
     let t = y.signum();
-    if line(0., 23. * t, 21. * s, 12. * t) || line(21. * s, 12. * t, 21. * s, 7. * t) {
-        teal
-    } else if line(22. * s, 0., 10. * s, 0.)
+    if line(0., 23. * t, 21. * s, 12. * t)
+        || line(21. * s, 12. * t, 21. * s, 7. * t)
+        || line(22. * s, 0., 10. * s, 0.)
         || line(10. * s, 0., 4. * s, 8. * s)
         || line(-4., -8., 4., 8.)
     {
         [255; 4]
     } else {
-        [17, 32, 49, 255]
+        [12, 12, 12, 255]
     }
 }
 

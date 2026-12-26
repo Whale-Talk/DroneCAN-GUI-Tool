@@ -1,20 +1,15 @@
 use eframe::egui::*;
 use egui_phosphor::regular as ico;
-pub const INK: Color32 = Color32::from_rgb(24, 40, 60);
-pub const TEXT: Color32 = Color32::from_rgb(53, 73, 96);
-pub const MUTED: Color32 = Color32::from_rgb(101, 119, 141);
-pub const BORDER: Color32 = Color32::from_rgb(222, 229, 237);
-pub const BG: Color32 = Color32::from_rgb(244, 247, 250);
-pub const LIGHT: Color32 = Color32::from_rgb(248, 250, 252);
+// 窗口、导航、按钮只使用中性色。报文配色集中在 messages.rs。
+pub const INK: Color32 = Color32::from_gray(12);
+pub const TEXT: Color32 = Color32::from_gray(38);
+pub const MUTED: Color32 = Color32::from_gray(99);
+pub const BORDER: Color32 = Color32::from_gray(228);
+pub const LIGHT: Color32 = Color32::from_gray(246);
+pub const HOVER: Color32 = Color32::from_gray(237);
 pub const WHITE: Color32 = Color32::WHITE;
-pub const NAV: Color32 = Color32::from_rgb(17, 32, 49);
-pub const DIM: Color32 = Color32::from_rgb(172, 191, 210);
-pub const MINT: Color32 = Color32::from_rgb(72, 223, 193);
-pub const TEAL: Color32 = Color32::from_rgb(0, 128, 118);
-pub const TINT: Color32 = Color32::from_rgb(228, 248, 243);
-pub const BLUE: Color32 = Color32::from_rgb(65, 111, 230);
-pub const ORANGE: Color32 = Color32::from_rgb(184, 101, 12);
-pub const RED: Color32 = Color32::from_rgb(190, 52, 54);
+pub const ORANGE: Color32 = Color32::from_rgb(169, 79, 0);
+pub const RED: Color32 = Color32::from_rgb(199, 22, 54);
 pub const STRONG: &str = "semibold";
 
 pub fn install(ctx: &Context) {
@@ -36,6 +31,26 @@ pub fn install(ctx: &Context) {
             fonts.families.get_mut(&font).unwrap().push("zh".into());
         }
     }
+    if let Some(data) = load(&[r"C:\Windows\Fonts\segoeui.ttf"]) {
+        fonts
+            .font_data
+            .insert("latin".into(), FontData::from_owned(data).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "latin".into());
+    }
+    if let Some(data) = load(&[r"C:\Windows\Fonts\consola.ttf"]) {
+        fonts
+            .font_data
+            .insert("code".into(), FontData::from_owned(data).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Monospace)
+            .unwrap()
+            .insert(0, "code".into());
+    }
     let mut names = fonts.families[&FontFamily::Proportional].clone();
     if let Some(data) = load(&[
         r"C:\Windows\Fonts\msyhbd.ttc",
@@ -53,13 +68,30 @@ pub fn install(ctx: &Context) {
     let mut visuals = Visuals::light();
     visuals.override_text_color = Some(TEXT);
     visuals.window_fill = WHITE;
-    visuals.selection.bg_fill = Color32::from_rgb(170, 226, 214);
-    visuals.selection.stroke = Stroke::new(1_f32, TEAL);
-    visuals.widgets.inactive.bg_fill = LIGHT;
+    visuals.window_stroke = Stroke::new(1_f32, BORDER);
+    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.hyperlink_color = INK;
+    visuals.selection.bg_fill = Color32::from_gray(212);
+    visuals.selection.stroke = Stroke::new(1_f32, INK);
+    visuals.extreme_bg_color = WHITE;
+    visuals.faint_bg_color = LIGHT;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.open,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        widget.corner_radius = CornerRadius::same(8);
+        widget.fg_stroke.color = TEXT;
+        widget.bg_stroke = Stroke::new(1_f32, BORDER);
+        widget.bg_fill = HOVER;
+        widget.weak_bg_fill = HOVER;
+    }
     visuals.widgets.inactive.weak_bg_fill = LIGHT;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, BORDER);
-    visuals.widgets.hovered.weak_bg_fill = TINT;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, TEAL);
+    visuals.widgets.inactive.bg_fill = LIGHT;
+    visuals.widgets.hovered.bg_stroke.color = MUTED;
+    visuals.widgets.active.bg_stroke.color = INK;
+    visuals.text_cursor.stroke.color = INK;
     ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
         s.spacing.button_padding = vec2(10., 6.);
@@ -81,9 +113,14 @@ pub fn outline(ui: &Ui, r: Rect, radius: u8, c: Color32) {
     ui.painter()
         .rect_stroke(r, radius, Stroke::new(1_f32, c), StrokeKind::Inside);
 }
-pub fn card(ui: &Ui, r: Rect) {
-    fill(ui, r, 11, WHITE);
-    outline(ui, r, 11, BORDER);
+pub fn mono(ui: &Ui, x: f32, y: f32, s: impl ToString, size: f32, c: Color32) {
+    ui.painter().text(
+        pos2(x, y),
+        Align2::LEFT_CENTER,
+        s,
+        FontId::monospace(size),
+        c,
+    );
 }
 pub fn line(ui: &Ui, x: f32, y: f32, x2: f32, y2: f32, c: Color32) {
     ui.painter()
@@ -139,26 +176,20 @@ pub fn hit(ui: &Ui, r: Rect, id: impl std::hash::Hash) -> Response {
 pub fn button(ui: &Ui, r: Rect, icon: &str, s: &str, primary: bool) -> Response {
     let res = hit(ui, r, (icon, s));
     let over = res.hovered();
-    let fg = if primary {
-        WHITE
-    } else if over {
-        TEAL
-    } else {
-        TEXT
-    };
+    let fg = if primary { WHITE } else { INK };
     fill(
         ui,
         r,
-        7,
+        24,
         match (primary, over) {
-            (true, true) => Color32::from_rgb(0, 106, 98),
-            (true, _) => TEAL,
-            (false, true) => TINT,
+            (true, true) => Color32::from_gray(49),
+            (true, _) => INK,
+            (false, true) => HOVER,
             _ => WHITE,
         },
     );
     if !primary {
-        outline(ui, r, 7, if over { TEAL } else { BORDER });
+        outline(ui, r, 24, Color32::from_gray(208));
     }
     if s.is_empty() {
         center(ui, r.center(), icon, 19., fg);
@@ -174,7 +205,7 @@ pub fn button(ui: &Ui, r: Rect, icon: &str, s: &str, primary: bool) -> Response 
     res
 }
 pub fn search(ui: &mut Ui, r: Rect, id: &str, value: &mut String, hint: &str) {
-    fill(ui, r, 7, LIGHT);
+    fill(ui, r, 24, LIGHT);
     center(
         ui,
         r.left_center() + vec2(17., 0.),
@@ -196,7 +227,9 @@ pub fn search(ui: &mut Ui, r: Rect, id: &str, value: &mut String, hint: &str) {
         ),
         edit,
     );
-    outline(ui, r, 7, if res.has_focus() { TEAL } else { BORDER });
+    if res.has_focus() {
+        outline(ui, r, 24, INK);
+    }
     if !value.is_empty() {
         let p = r.right_center() - vec2(13., 0.);
         center(ui, p, ico::X, 14., MUTED);
@@ -214,11 +247,11 @@ pub fn mark(ui: &Ui, c: Pos2, scale: f32) {
     for (points, color) in [
         (
             &[(-15., -5.), (-15., -9.), (0., -17.), (15., -9.), (15., -5.)][..],
-            MINT,
+            INK,
         ),
         (
             &[(-15., 5.), (-15., 9.), (0., 17.), (15., 9.), (15., 5.)][..],
-            MINT,
+            INK,
         ),
         (
             &[
@@ -229,7 +262,7 @@ pub fn mark(ui: &Ui, c: Pos2, scale: f32) {
                 (7., 0.),
                 (17., 0.),
             ][..],
-            WHITE,
+            INK,
         ),
     ] {
         ui.painter().add(Shape::line(

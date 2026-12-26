@@ -3,7 +3,7 @@
 [![Windows](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml/badge.svg)](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)
 [![License](https://img.shields.io/badge/license-MIT-078579)](LICENSE)
 
-用 Rust 和 egui 重写的 DroneCAN 中文桌面工具。首版支持观察节点、查看报文、绘制遥测曲线、读取参数和回放日志。可执行文件无需 Python、Qt、浏览器或网络服务。
+用 Rust 和 egui 重写的 DroneCAN 中文桌面工具。可在同一窗口查看节点状态、遥测曲线和实时消息，也支持读取参数和回放日志。可执行文件无需 Python、Qt、浏览器或网络服务。
 
 这是独立维护的项目。界面工作流参考 [DroneCAN GUI Tool v1.2.28](https://github.com/DroneCAN/gui_tool/tree/v1.2.28)，通信沿用 [DroneCAN v0 规范](https://dronecan.github.io/Specification/4.1_CAN_bus_transport_layer/) 与上游 DSDL。未引入私有报文或自定义握手。
 
@@ -14,9 +14,24 @@
 在 Windows x64 上，打开 [Windows 构建记录](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)，从成功运行的 Artifacts 中下载压缩包，解压后运行 `DroneCAN GUI Tool.exe`。也可以从源码构建。
 
 1. 程序以离线演示启动。示例包含飞控、GNSS、两台电调、电源和空速计。所有数据均为合成数据，警告状态也用于演示。
-2. 在「节点监视」中选中 51 号节点，点击「查看参数」或「查看报文」。在「实时曲线」中切换转速、电流等信号。鼠标悬停显示采样值。
+2. 在「节点监视」中选中 51 号节点，点击右侧转速小图打开完整曲线。点击「查看参数」或「查看报文」可跳到该节点的记录。
 3. 「打开日志」支持原版 Python DroneCAN 的二进制 CAN 日志。可暂停、继续、从头播放。点击「示例回放」可返回内置演示。
 4. 「导出日志」保存当前缓存中最近 60,000 帧。「冻结列表」只暂停报文列表滚动，采集仍会继续。
+
+## 查看彩色消息
+
+首页下方显示整条总线的消息。可切换「广播」「请求」「响应」「告警」，也可先冻结列表再展开查看。展开会保留当前分类和冻结内容。太阳或月亮按钮只切换消息区的背景，其他区域保持黑白。
+
+| 字段 | 如何辨认 |
+| --- | --- |
+| 方向与节点 | RX、TX 有不同箭头和颜色。同一节点作为发送方或接收方时使用相同的颜色。不同节点可能同色，请以编号为准 |
+| 数据类型 | 心跳为蓝、电调为绿、GNSS 为紫、空速为青、电池为粉。服务请求和响应另有文字标识 |
+| 告警 | 节点健康异常、主动报告离线和 WARN、ERROR 日志会加上黄色或红色边线与底色 |
+| 调试日志 | 按 DEBUG、INFO、WARN、ERROR 筛选，分别显示级别、节点、来源和正文。等级由消息字段决定 |
+
+「总线报文」支持搜索类型名称、解码内容或节点编号。悬停查看完整摘要和原始载荷预览，单击复制全部载荷。
+
+[深色报文](docs/monitor.png) · [浅色消息区](docs/light.png) · [分级调试日志](docs/logs.png)
 
 ## 接入设备
 
@@ -29,7 +44,7 @@
 
 ## 当前覆盖范围
 
-| 领域 | v0.1.0 已实现 | 当前边界 |
+| 领域 | v0.1.1 已实现 | 当前边界 |
 | --- | --- | --- |
 | 传输 | 经典 CAN 扩展帧，广播及服务识别，单帧与多帧，已知类型 CRC 校验 | CAN FD 帧可留存，未实现 FD 载荷解码。未知多帧类型标记为 CRC 未核验 |
 | 诊断 | 节点状态、软硬件版本、唯一 ID、超时、筛选、复制载荷、调试日志 | 传输列表保留最近 4,096 条，回放文件上限 64 MiB |

@@ -1,33 +1,21 @@
 use super::*;
-use dronecan_gui_tool::{
-    model::{Node, Row},
-    wire::hex,
-};
+use dronecan_gui_tool::model::{Node, Series};
 
-fn color(n: &Node, t: f64) -> Color32 {
-    if !n.online(t) {
-        MUTED
+fn health(ui: &Ui, x: f32, y: f32, n: &Node, t: f64) {
+    let (icon, c) = if !n.online(t) {
+        (ico::WARNING_CIRCLE, RED)
     } else {
-        [TEAL, ORANGE, RED, RED][n.health as usize]
-    }
-}
-fn pill(ui: &Ui, x: f32, y: f32, n: &Node, t: f64) {
-    let c = color(n, t);
-    let b = if c == TEAL {
-        TINT
-    } else if c == ORANGE {
-        Color32::from_rgb(255, 244, 221)
-    } else if c == MUTED {
-        BG
-    } else {
-        Color32::from_rgb(255, 231, 232)
+        match n.health {
+            0 => (ico::CHECK_CIRCLE, TEXT),
+            1 => (ico::WARNING, ORANGE),
+            _ => (ico::WARNING_OCTAGON, RED),
+        }
     };
-    fill(ui, rect(x, y - 11., 59., 22.), 11, b);
-    dot(ui, pos2(x + 12., y), 3., c);
-    text(ui, x + 21., y, n.state(t), 12., c);
+    center(ui, pos2(x + 8., y), icon, 17., c);
+    text(ui, x + 22., y, n.state(t), 13., c);
 }
 
-fn table(
+pub(super) fn table(
     ui: &mut Ui,
     r: Rect,
     id: &str,
@@ -52,121 +40,106 @@ fn table(
     );
 }
 
-pub struct DisplayRow {
-    t: f64,
-    tx: bool,
-    src: u8,
-    dst: Option<u8>,
-    req: bool,
-    kind: u16,
-    tid: u8,
-    name: String,
-    summary: String,
-    bytes: String,
-    priority: u8,
+// 仅从当前节点挑选一个近期信号；与大图共用真实采样值。
+fn overview_signal(
+    series: &std::collections::BTreeMap<String, Series>,
+    id: u8,
+    now: f64,
+) -> Option<(&str, &Series)> {
+    let prefix = format!("#{id}  ");
+    series
+        .iter()
+        .filter(|(key, s)| {
+            key.starts_with(&prefix) && s.back().is_some_and(|(t, _)| now - t <= 15.)
+        })
+        .min_by_key(|(key, _)| !key.contains("转速"))
+        .map(|(key, s)| (key.as_str(), s))
 }
-impl From<&Row> for DisplayRow {
-    fn from(r: &Row) -> Self {
-        Self {
-            t: r.t,
-            tx: r.tx,
-            src: r.h.source,
-            dst: r.h.dest,
-            req: r.h.request,
-            kind: r.h.kind,
-            tid: r.tid,
-            name: r.h.name(),
-            summary: r.summary.clone(),
-            bytes: hex(&r.payload),
-            priority: r.h.priority,
-        }
+
+fn sparkline(ui: &Ui, r: Rect, series: &Series, now: f64) {
+    let recent: Vec<_> = series.iter().filter(|(t, _)| now - t <= 15.).collect();
+    let (min, max) = recent
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), (_, v)| {
+            (min.min(*v), max.max(*v))
+        });
+    let points: Vec<_> = recent
+        .iter()
+        .map(|(t, v)| {
+            let frac = if max > min {
+                (*v - min) / (max - min)
+            } else {
+                0.5
+            };
+            pos2(
+                r.right() - r.width() * ((now - t) / 15.) as f32,
+                r.bottom() - frac * r.height(),
+            )
+        })
+        .collect();
+    if let Some(p) = points.last() {
+        dot(ui, *p, 3., INK);
+    }
+    if points.len() > 1 {
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(1.6_f32, INK)));
     }
 }
 
 impl App {
     pub(super) fn dashboard(&mut self, ui: &mut Ui, r: Rect) {
-        let x = r.left();
-        let y = r.top();
-        let w = r.width();
-        let h = r.height();
-        let m = &self.monitor;
-        let live = m.nodes.values().filter(|n| n.online(m.now)).count();
-        let healthy = m
-            .nodes
-            .values()
-            .filter(|n| n.online(m.now) && n.health == 0)
-            .count();
-        let stats_h = if h < 640. { 72. } else { 86. };
-        let stat = rect(x, y, w, stats_h);
-        card(ui, stat);
-        let vals = [
-            (
-                ico::SHARE_NETWORK,
-                "在线节点",
-                live,
-                BLUE,
-                Color32::from_rgb(235, 241, 255),
-            ),
-            (ico::CHECK_CIRCLE, "健康节点", healthy, TEAL, TINT),
-            (
-                ico::WARNING,
-                "告警节点",
-                live - healthy,
-                ORANGE,
-                Color32::from_rgb(255, 245, 226),
-            ),
-            (
-                ico::PULSE,
-                "接收速率",
-                m.rate,
-                Color32::from_rgb(110, 84, 206),
-                Color32::from_rgb(242, 238, 255),
-            ),
-        ];
-        for (i, (ic, title, value, fg, bg)) in vals.into_iter().enumerate() {
-            let l = x + w * i as f32 / 4.;
-            let cy = stat.center().y;
-            if i > 0 {
-                line(ui, l, cy - 22., l, cy + 22., BORDER);
-            }
-            fill(ui, rect(l + 22., cy - 21., 42., 42.), 11, bg);
-            center(ui, pos2(l + 43., cy), ic, 24., fg);
-            text(ui, l + 79., cy - 15., title, 13., MUTED);
-            strong(ui, l + 78., cy + 11., value, 25., INK);
-            if i == 3 {
-                let num = ui.painter().layout_no_wrap(
-                    value.to_string(),
-                    FontId::new(25., FontFamily::Name(STRONG.into())),
-                    INK,
-                );
-                text(ui, l + 85. + num.size().x, cy + 15., "帧 / 秒", 12., MUTED);
-            }
+        let top = (r.height() * 0.51).clamp(314., 408.).round();
+        let side = (r.width() * 0.309).clamp(292., 396.).round();
+        let divider = r.right() - side;
+        self.nodes(ui, rect(r.left(), r.top(), r.width() - side, top));
+        line(ui, divider, r.top(), divider, r.top() + top, BORDER);
+        self.detail(ui, rect(divider, r.top(), side, top));
+        // 持续显示总线全局消息。查看指定节点时由「查看报文」进入筛选后的完整列表。
+        if self.page == 0 {
+            self.messages(
+                ui,
+                rect(r.left(), r.top() + top, r.width(), r.height() - top),
+            );
         }
-        let top = y + stats_h + 16.;
-        let mid = (h - stats_h - 32. - 196.).clamp(284., 388.);
-        let side = (w * 0.29).clamp(288., 360.);
-        self.nodes(ui, rect(x, top, w - side - 16., mid));
-        self.detail(ui, rect(r.right() - side, top, side, mid));
-        self.chart(
-            ui,
-            rect(x, top + mid + 16., w, r.bottom() - top - mid - 16.),
-            false,
-        );
     }
 
     fn nodes(&mut self, ui: &mut Ui, r: Rect) {
-        card(ui, r);
         let (x, y, w) = (r.left(), r.top(), r.width());
-        strong(ui, x + 20., y + 28., "设备列表", 16., INK);
         let m = &self.monitor;
-        fill(ui, rect(x + 96., y + 17., 31., 22.), 7, BG);
-        center(ui, pos2(x + 111., y + 28.), m.nodes.len(), 13., TEXT);
+        let online = m.nodes.values().filter(|n| n.online(m.now)).count();
+        let alerts = m
+            .nodes
+            .values()
+            .filter(|n| n.online(m.now) && n.health > 0)
+            .count();
+        let pad = if w < 600. { 16. } else { 24. };
+        strong(ui, x + pad, y + 33., "节点列表", 17., INK);
+        text(
+            ui,
+            x + pad + 89.,
+            y + 34.,
+            format!("{online} 在线"),
+            13.,
+            MUTED,
+        );
+        if alerts > 0 {
+            dot(ui, pos2(x + pad + 151., y + 34.), 1.6, MUTED);
+            text(
+                ui,
+                x + pad + 162.,
+                y + 34.,
+                format!("{alerts} 告警"),
+                13.,
+                ORANGE,
+            );
+        }
+        let sw = (w * 0.335).clamp(190., 264.);
         search(
             ui,
-            rect(r.right() - 222., y + 12., 202., 32.),
+            rect(r.right() - pad - sw, y + 15., sw, 36.),
             "node_search",
             &mut self.search,
-            "搜索名称或节点 ID",
+            "搜索名称或 ID",
         );
         let q = self.search.trim().to_lowercase();
         let nodes: Vec<_> = m
@@ -177,15 +150,15 @@ impl App {
                     || n.id.to_string().contains(q.trim_start_matches('#'))
             })
             .collect();
-        fill(ui, rect(x + 1., y + 56., w - 2., 35.), 0, LIGHT);
-        let cols = [20., w * 0.129, w * 0.46, w * 0.63, w * 0.803];
+        let cols = [pad, w * 0.12, w * 0.46, w * 0.645, w * 0.812];
         for (dx, title) in cols
             .iter()
             .zip(["ID", "节点名称", "健康状态", "工作模式", "运行时间"])
         {
-            text(ui, x + dx, y + 73.5, title, 12.5, MUTED);
+            text(ui, x + dx, y + 81., title, 13., MUTED);
         }
-        let body = rect(x + 1., y + 91., w - 2., r.height() - 97.);
+        line(ui, x, y + 99., r.right(), y + 99., BORDER);
+        let body = rect(x, y + 100., w, r.height() - 100.);
         if nodes.is_empty() {
             center(
                 ui,
@@ -199,7 +172,7 @@ impl App {
                 MUTED,
             );
         }
-        let rh = (body.height() / 6.).clamp(30., 48.);
+        let rh = (body.height() / 6.).clamp(33., 52.);
         table(ui, body, "nodes", nodes.len(), rh, |ui, rr, i| {
             let n = nodes[i];
             let cy = rr.center().y;
@@ -209,105 +182,107 @@ impl App {
             }
             let selected = self.selected == n.id;
             if selected {
-                fill(ui, rr, 0, Color32::from_rgb(233, 248, 245));
-                fill(ui, rect(x + 1., rr.top(), 3., rh), 0, TEAL);
+                fill(ui, rr, 0, Color32::from_gray(242));
+                fill(ui, rect(x, rr.top(), 3., rh), 0, INK);
             } else if res.hovered() {
                 fill(ui, rr, 0, LIGHT);
             }
             if i > 0 {
                 line(
                     ui,
-                    x + 15.,
+                    x,
                     rr.top(),
-                    r.right() - 15.,
+                    r.right(),
                     rr.top(),
-                    Color32::from_rgb(236, 240, 245),
+                    Color32::from_gray(237),
                 );
             }
-            strong(
-                ui,
-                x + 20.,
-                cy,
-                n.id,
-                14.,
-                if selected { TEAL } else { TEXT },
-            );
+            strong(ui, x + pad, cy, n.id, 14., INK);
             clip(
                 ui,
                 rect(x + cols[1], cy - 13., cols[2] - cols[1] - 9., 26.),
                 n.label(),
-                14.,
-                if selected { TEAL } else { INK },
+                15.,
+                INK,
             );
-            pill(ui, x + cols[2], cy, n, m.now);
-            text(ui, x + cols[3], cy, n.mode_name(), 13., TEXT);
-            text(ui, x + cols[4], cy, duration(n.uptime), 13., TEXT);
+            health(ui, x + cols[2], cy, n, m.now);
+            let mode_color = match n.mode {
+                1 => Color32::from_rgb(0, 105, 145),
+                2 | 3 => Color32::from_rgb(143, 42, 137),
+                7 => RED,
+                _ => TEXT,
+            };
+            text(ui, x + cols[3], cy, n.mode_name(), 13.5, mode_color);
+            mono(ui, x + cols[4], cy, duration(n.uptime), 14., TEXT);
             res.on_hover_text(n.label());
         });
     }
 
     fn detail(&mut self, ui: &mut Ui, r: Rect) {
-        card(ui, r);
         let (x, y, w) = (r.left(), r.top(), r.width());
-        strong(ui, x + 20., y + 28., "节点详情", 16., INK);
         let m = &self.monitor;
         let Some(n) = m.nodes.get(&self.selected) else {
-            center(ui, r.center(), "在设备列表中选择节点", 14., MUTED);
+            center(ui, r.center(), "在列表中选择节点", 14., MUTED);
             return;
         };
-        pill(ui, r.right() - 78., y + 28., n, m.now);
-        line(ui, x + 1., y + 56., r.right() - 1., y + 56., BORDER);
-        let compact = r.height() < 345.;
-        let name_y = y + if compact { 83. } else { 96. };
-        fill(ui, rect(x + 20., name_y - 20., 40., 40.), 9, TINT);
-        center(ui, pos2(x + 40., name_y), ico::CPU, 24., TEAL);
+        let left = x + 22.;
+        let right_edge = r.right() - 22.;
+        let p = pos2(left + 21., y + 39.);
+        dot(ui, p, 21., INK);
+        center(ui, p, n.id, 18., WHITE);
         clip(
             ui,
-            rect(x + 72., name_y - 24., w - 86., 26.),
+            rect(left + 55., y + 13., w - 98., 28.),
             n.label(),
-            16.,
+            17.,
             INK,
         );
         text(
             ui,
-            x + 72.,
-            name_y + 12.,
-            format!("Node ID   {}", n.id),
-            12.,
+            left + 55.,
+            y + 51.,
+            format!("Node ID  {}", n.id),
+            12.5,
             MUTED,
         );
-        let dash = |s: &String| {
+        health(ui, left + 151., y + 51., n, m.now);
+        let dash = |s: &str| {
             if s.is_empty() {
-                "—".to_string()
-            } else {
-                s.clone()
-            }
-        };
-        let items = [
-            ("软件版本", dash(&n.software)),
-            ("硬件版本", dash(&n.hardware)),
-            ("厂商状态码", format!("0x{:04X}", n.vendor)),
-            ("最近心跳", format!("{:.2} s 前", (m.now - n.last).max(0.))),
-        ];
-        let start = name_y + if compact { 37. } else { 47. };
-        let spacing = (r.bottom() - start - if compact { 75. } else { 116. }) / 3.;
-        for (i, (key, v)) in items.into_iter().enumerate() {
-            let cy = start + i as f32 * spacing;
-            text(ui, x + 20., cy, key, 13., MUTED);
-            right(ui, r.right() - 20., cy, v, 14., INK);
-        }
-        if !compact {
-            let cy = r.bottom() - 83.;
-            text(ui, x + 20., cy, "唯一 ID", 13., MUTED);
-            let uid = if n.uid.is_empty() {
                 "—".into()
             } else {
-                format!("{}…{}", &n.uid[..8], &n.uid[24..])
-            };
-            right(ui, r.right() - 48., cy, uid, 13., INK);
-            if !n.uid.is_empty() {
-                center(ui, pos2(r.right() - 28., cy), ico::COPY, 17., MUTED);
-                if hit(ui, rect(r.right() - 45., cy - 13., 35., 26.), "copy")
+                s.to_string()
+            }
+        };
+        let uid = if n.uid.is_empty() {
+            "—".into()
+        } else {
+            format!("{}…{}", &n.uid[..8], &n.uid[24..])
+        };
+        let items = [
+            (
+                "软件 / 硬件",
+                format!("{}   /   {}", dash(&n.software), dash(&n.hardware)),
+            ),
+            ("厂商状态码", format!("0x{:04X}", n.vendor)),
+            ("最近心跳", format!("{:.2} s 前", (m.now - n.last).max(0.))),
+            ("唯一 ID", uid),
+        ];
+        let interval = ((r.height() - 208.) / 4.).clamp(24., 31.);
+        for (i, (key, v)) in items.into_iter().enumerate() {
+            let cy = y + 88. + i as f32 * interval;
+            text(ui, left, cy, key, 13., MUTED);
+            let copy = i == 3 && !n.uid.is_empty();
+            right(
+                ui,
+                right_edge - if copy { 26. } else { 0. },
+                cy,
+                v,
+                14.,
+                TEXT,
+            );
+            if copy {
+                center(ui, pos2(right_edge - 7., cy), ico::COPY, 17., TEXT);
+                if hit(ui, rect(right_edge - 21., cy - 13., 33., 26.), "copy")
                     .on_hover_text(format!("复制 {}", n.uid))
                     .clicked()
                 {
@@ -315,38 +290,87 @@ impl App {
                 }
             }
         }
-        let bw = (w - 48.) * 0.5;
-        let by = r.bottom() - 52.;
+        let sy = y + 88. + interval * 3. + 23.;
+        line(ui, left, sy, right_edge, sy, BORDER);
+        let by = r.bottom() - 55.;
+        if let Some((name, samples)) = overview_signal(&m.series, n.id, m.now) {
+            let sr = rect(left, sy, w - 44., by - sy - 8.);
+            let key = name.split("  ").last().unwrap_or(name);
+            let unit = key.split_once(" · ").map_or("", |p| p.1);
+            let value = samples.back().unwrap().1;
+            let value = if value.fract() == 0. {
+                format!("{value:.0}")
+            } else {
+                format!("{value:.2}")
+            };
+            let series_name = key.split(" · ").next().unwrap_or(key);
+            clip(
+                ui,
+                rect(left, sy + 4., sr.width() - 117., 29.),
+                series_name,
+                13.,
+                MUTED,
+            );
+            right(
+                ui,
+                right_edge,
+                sy + 18.,
+                format!("{value} {unit}"),
+                14.,
+                INK,
+            );
+            let graph = rect(
+                left + 2.,
+                sy + 36.,
+                sr.width() - 6.,
+                (sr.height() - 47.).max(10.),
+            );
+            sparkline(ui, graph, samples, m.now);
+            if hit(ui, sr, "sparkline")
+                .on_hover_text("查看完整曲线")
+                .clicked()
+            {
+                self.signal = name.to_string();
+                self.navigate(2);
+                return;
+            }
+        } else {
+            center(
+                ui,
+                pos2(r.center().x, (sy + by) * 0.5),
+                "暂无近期遥测",
+                13.,
+                MUTED,
+            );
+        }
+        let bw = (w - 54.) * 0.5;
+        let id = n.id;
         if button(
             ui,
-            rect(x + 19., by, bw, 34.),
+            rect(left, by, bw, 36.),
             ico::SLIDERS_HORIZONTAL,
             "查看参数",
             false,
         )
         .clicked()
         {
-            self.page = 3;
-            self.filter.clear();
+            self.navigate(3);
         }
         if button(
             ui,
-            rect(x + 29. + bw, by, bw, 34.),
+            rect(left + 10. + bw, by, bw, 36.),
             ico::WAVEFORM,
             "查看报文",
             false,
         )
         .clicked()
         {
-            self.page = 1;
-            self.filter.clear();
-            self.node_filter = Some(n.id);
-            self.frozen = None;
+            self.navigate(1);
+            self.node_filter = Some(id);
         }
     }
 
-    pub(super) fn chart(&mut self, ui: &mut Ui, r: Rect, full: bool) {
-        card(ui, r);
+    pub(super) fn chart(&mut self, ui: &mut Ui, r: Rect) {
         let m = &self.monitor;
         let (x, y) = (r.left(), r.top());
         let names: Vec<_> = m.series.keys().collect();
@@ -359,33 +383,10 @@ impl App {
         if !m.series.contains_key(&self.signal) {
             self.signal = default_key;
         }
-        strong(
-            ui,
-            x + 20.,
-            y + 27.,
-            if full { "信号分析" } else { "实时曲线" },
-            16.,
-            INK,
-        );
+        strong(ui, x + 20., y + 27., "信号分析", 16., INK);
         let key = self.signal.clone();
         let short = key.split("  ").last().unwrap_or("");
-        if !full {
-            if !key.is_empty() {
-                line(ui, x + 109., y + 19., x + 109., y + 35., BORDER);
-                text(ui, x + 127., y + 27., short, 14., MUTED);
-            }
-            if button(
-                ui,
-                rect(r.right() - 123., y + 11., 105., 32.),
-                ico::ARROWS_OUT_SIMPLE,
-                "展开",
-                false,
-            )
-            .clicked()
-            {
-                self.page = 2;
-            }
-        } else {
+        {
             let mut child =
                 ui.new_child(UiBuilder::new().max_rect(rect(x + 126., y + 12., 340., 35.)));
             ComboBox::from_id_salt("signal")
@@ -414,13 +415,13 @@ impl App {
         }) {
             keys.push(*second);
         }
-        let colors = [Color32::from_rgb(0, 158, 138), BLUE];
-        let span = if full { 30. } else { 15. };
+        let colors = [INK, Color32::from_gray(116)];
+        let span = 30.;
         let start = m.now - span;
 
         let mut lo = f32::INFINITY;
         let mut hi = f32::NEG_INFINITY;
-        let mut legend = r.right() - if full { 24. } else { 146. };
+        let mut legend = r.right() - 24.;
         for (i, name) in keys.iter().enumerate().rev() {
             let samples = &m.series[*name];
             for &(_, v) in samples.iter().rev().take_while(|(t, _)| *t >= start) {
@@ -443,7 +444,12 @@ impl App {
                 .x;
             right(ui, legend, y + 27., label, 13., TEXT);
             legend -= width + 12.;
-            dot(ui, pos2(legend, y + 27.), 4., colors[i]);
+            if i == 0 {
+                dot(ui, pos2(legend, y + 27.), 4., colors[i]);
+            } else {
+                line(ui, legend - 7., y + 27., legend - 1., y + 27., colors[i]);
+                line(ui, legend + 2., y + 27., legend + 7., y + 27., colors[i]);
+            }
             legend -= 30.;
         }
         if !lo.is_finite() {
@@ -504,7 +510,16 @@ impl App {
                 dot(ui, p, 4., colors[i]);
             }
             if points.len() >= 2 {
-                painter.add(Shape::line(points, Stroke::new(2_f32, colors[i])));
+                if i == 0 {
+                    painter.add(Shape::line(points, Stroke::new(2_f32, colors[i])));
+                } else {
+                    painter.extend(Shape::dashed_line(
+                        &points,
+                        Stroke::new(2_f32, colors[i]),
+                        7.,
+                        4.,
+                    ));
+                }
             }
         }
         if let Some(p) = ui.ctx().pointer_hover_pos().filter(|p| plot.contains(*p)) {
@@ -512,7 +527,7 @@ impl App {
             line(ui, p.x, plot.top(), p.x, plot.bottom(), MUTED);
             let left = (p.x + 12.).min(plot.right() - 161.);
             let tip = rect(left, plot.top() + 5., 160., 14. + keys.len() as f32 * 24.);
-            fill(ui, tip, 6, NAV);
+            fill(ui, tip, 6, INK);
             for (i, name) in keys.iter().enumerate() {
                 if let Some((t, v)) = m.series[*name]
                     .iter()
@@ -532,208 +547,7 @@ impl App {
         }
     }
 
-    pub(super) fn messages(&mut self, ui: &mut Ui, r: Rect) {
-        card(ui, r);
-        let (x, y, w) = (r.left(), r.top(), r.width());
-        let debug = self.page == 4;
-        strong(
-            ui,
-            x + 20.,
-            y + 30.,
-            if debug {
-                "设备日志"
-            } else {
-                "传输记录"
-            },
-            16.,
-            INK,
-        );
-        search(
-            ui,
-            rect(x + 121., y + 14., (w * 0.34).min(330.), 32.),
-            "message_search",
-            &mut self.filter,
-            "类型、ID 或内容",
-        );
-        if let Some(id) = self.node_filter
-            && button(
-                ui,
-                rect(x + w * 0.56, y + 14., 99., 32.),
-                ico::X,
-                &format!("节点 {id}"),
-                false,
-            )
-            .clicked()
-        {
-            self.node_filter = None;
-        }
-        let frozen = self.frozen.is_some();
-        if button(
-            ui,
-            rect(r.right() - 147., y + 13., 128., 34.),
-            if frozen { ico::PLAY } else { ico::PAUSE },
-            if frozen {
-                "继续滚动"
-            } else {
-                "冻结列表"
-            },
-            false,
-        )
-        .clicked()
-        {
-            self.frozen = if frozen {
-                None
-            } else {
-                Some(
-                    self.monitor
-                        .rows
-                        .iter()
-                        .rev()
-                        .map(DisplayRow::from)
-                        .collect(),
-                )
-            };
-        }
-        let cols = [18., w * 0.125, w * 0.205, w * 0.341, w * 0.561, w * 0.63];
-        fill(ui, rect(x + 1., y + 60., w - 2., 36.), 0, LIGHT);
-        for (dx, label) in cols.iter().zip([
-            "时间 / s",
-            "方向",
-            "源 → 目标",
-            "数据类型",
-            "T-ID",
-            "解码内容",
-        ]) {
-            text(ui, x + dx, y + 78., label, 13., MUTED);
-        }
-        let q = self.filter.to_lowercase();
-        let matches = |src: u8, dst: Option<u8>, kind: u16, name: &str, summary: &str| {
-            (!debug || (dst.is_none() && kind == 16383))
-                && self
-                    .node_filter
-                    .is_none_or(|id| id == src || Some(id) == dst)
-                && (q.is_empty()
-                    || format!("{src} {kind} {name} {summary}")
-                        .to_lowercase()
-                        .contains(&q))
-        };
-        let mut filtered = vec![];
-        if let Some(rows) = &self.frozen {
-            for (i, row) in rows.iter().enumerate() {
-                if matches(row.src, row.dst, row.kind, &row.name, &row.summary) {
-                    filtered.push(i)
-                }
-            }
-        } else {
-            for (i, row) in self.monitor.rows.iter().rev().enumerate() {
-                if (q.is_empty() && !debug && self.node_filter.is_none())
-                    || matches(
-                        row.h.source,
-                        row.h.dest,
-                        row.h.kind,
-                        &row.h.name(),
-                        &row.summary,
-                    )
-                {
-                    filtered.push(i);
-                }
-            }
-        }
-        let body = rect(x + 1., y + 96., w - 2., r.height() - 139.);
-        if filtered.is_empty() {
-            center(ui, body.center(), "暂无匹配的传输", 14., MUTED);
-        }
-        table(ui, body, "records", filtered.len(), 36., |ui, rr, i| {
-            let j = filtered[i];
-            let live;
-            let row = if let Some(f) = &self.frozen {
-                &f[j]
-            } else {
-                live = DisplayRow::from(&self.monitor.rows[self.monitor.rows.len() - 1 - j]);
-                &live
-            };
-            let cy = rr.center().y;
-            let res = hit(ui, rr, ("row", i));
-            if res.hovered() {
-                fill(ui, rr, 0, TINT);
-            } else if i % 2 == 1 {
-                fill(ui, rr, 0, LIGHT);
-            }
-            let dir = if row.tx { "TX" } else { "RX" };
-            let dest = match row.dst {
-                None => "广播".into(),
-                Some(n) => n.to_string(),
-            };
-            let suffix = if row.dst.is_none() {
-                ""
-            } else if row.req {
-                "请求"
-            } else {
-                "响应"
-            };
-            let values = [
-                format!("{:.3}", row.t),
-                dir.into(),
-                format!("{} → {}", row.src, dest),
-                row.name.clone(),
-                row.tid.to_string(),
-                row.summary.clone(),
-            ];
-            for (j, value) in values.iter().enumerate() {
-                clip(
-                    ui,
-                    rect(
-                        x + cols[j],
-                        cy - 13.,
-                        cols.get(j + 1).copied().unwrap_or(w - 12.) - cols[j] - 6.,
-                        26.,
-                    ),
-                    value,
-                    13.,
-                    match j {
-                        1 if row.tx => BLUE,
-                        1 => TEAL,
-                        3 => INK,
-                        _ => TEXT,
-                    },
-                );
-            }
-            if res.clicked() {
-                ui.ctx().copy_text(row.bytes.clone());
-            }
-            res.on_hover_ui(|ui| {
-                ui.label(format!(
-                    "{}  {}  ·  类型 ID {}  ·  优先级 {}",
-                    row.name, suffix, row.kind, row.priority
-                ));
-                ui.label(&row.summary);
-                ui.monospace(&row.bytes);
-                ui.label("单击复制载荷");
-            });
-        });
-        line(
-            ui,
-            x + 1.,
-            r.bottom() - 42.,
-            r.right() - 1.,
-            r.bottom() - 42.,
-            BORDER,
-        );
-        text(
-            ui,
-            x + 18.,
-            r.bottom() - 21.,
-            format!(
-                "{} 条记录    ·    最近 4,096 条传输    ·    悬停查看详情，单击复制载荷",
-                filtered.len()
-            ),
-            13.,
-            MUTED,
-        );
-    }
-
     pub(super) fn parameters(&mut self, ui: &mut Ui, r: Rect) {
-        card(ui, r);
         let (x, y, w) = (r.left(), r.top(), r.width());
         let m = &mut self.monitor;
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect(x + 19., y + 14., 260., 35.)));
@@ -842,7 +656,7 @@ impl App {
                     ),
                     v,
                     14.,
-                    if j == 2 { TEAL } else { TEXT },
+                    if j == 2 { INK } else { TEXT },
                 );
             }
             let res = hit(ui, rr, ("param", i));
