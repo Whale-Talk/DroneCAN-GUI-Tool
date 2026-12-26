@@ -555,12 +555,22 @@ impl App {
             self.node_filter,
             !q.is_empty()
         );
+        // 实时列表从顶部插入，松开时同一行可能已经被新消息替换。
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        if pressed {
+            self.pressed_payload = None;
+        }
         table(ui, body, &id, rows.len(), row_h, |ui, rr, i| {
             let row = rows[i];
             let res = hit(ui, rr, ("msg", i));
             layout.row(ui, rr, row, p, res.hovered());
+            if pressed && res.is_pointer_button_down_on() {
+                self.pressed_payload = Some(row.payload.clone());
+            }
             if res.clicked() {
-                ui.ctx().copy_text(hex(&row.payload));
+                let bytes = self.pressed_payload.take();
+                ui.ctx()
+                    .copy_text(hex(bytes.as_deref().unwrap_or(&row.payload)));
             }
             res.on_hover_ui(|ui| {
                 ui.set_max_width(540.);

@@ -124,3 +124,43 @@ fn small_window_selects_last_node_and_opens_its_signal() {
     assert_eq!(app.page, 2);
     assert!(app.signal.starts_with("#83  "));
 }
+
+#[test]
+fn copy_tracks_the_message_under_the_pointer_on_press() {
+    use dronecan_gui_tool::wire::hex;
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.replay.paused = true;
+    render(&ctx, &mut app, vec![]);
+    let pos = pos2(625., 557.);
+    let trigger = |app: &mut App, pressed: bool| {
+        let input = RawInput {
+            screen_rect: Some(rect(0., 0., 1380., 856.)),
+            events: vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        ctx.run(input, |c| app.draw(c))
+    };
+    let original = hex(&app.monitor.rows.back().unwrap().payload);
+    let _ = trigger(&mut app, true);
+    app.replay.paused = false;
+    app.advance(0.1);
+    app.replay.paused = true;
+    assert_ne!(original, hex(&app.monitor.rows.back().unwrap().payload));
+    let result = trigger(&mut app, false);
+    assert!(
+        result
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd,OutputCommand::CopyText(s) if *s==original))
+    );
+}

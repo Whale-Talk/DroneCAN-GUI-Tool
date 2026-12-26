@@ -45,6 +45,7 @@ pub struct App {
     search: String,
     signal: String,
     frozen: Option<Vec<dronecan_gui_tool::model::Row>>,
+    pressed_payload: Option<Vec<u8>>,
     message_tab: usize,
     light_messages: bool,
     node_filter: Option<u8>,
@@ -78,6 +79,7 @@ impl App {
             search: String::new(),
             signal: String::new(),
             frozen: None,
+            pressed_payload: None,
             message_tab: 0,
             light_messages: false,
             node_filter: None,
@@ -122,6 +124,7 @@ impl App {
         self.monitor = Monitor::default();
         self.selected = 0;
         self.search.clear();
+        self.pressed_payload = None;
         self.message_tab = 0;
         self.filter.clear();
         self.signal.clear();
@@ -383,6 +386,7 @@ impl App {
             return;
         }
         self.page = page;
+        self.pressed_payload = None;
         self.filter.clear();
         self.node_filter = None;
         self.frozen = None;
