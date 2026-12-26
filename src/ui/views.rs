@@ -384,6 +384,17 @@ impl App {
             self.signal = default_key;
         }
         strong(ui, x + 20., y + 27., "信号分析", 16., INK);
+        if button(
+            ui,
+            rect(x + 450., y + 10., 117., 35.),
+            ico::CHART_LINE,
+            "自定义绘图",
+            true,
+        )
+        .clicked()
+        {
+            self.work.open_plot();
+        }
         let key = self.signal.clone();
         let short = key.split("  ").last().unwrap_or("");
         {
@@ -549,6 +560,19 @@ impl App {
 
     pub(super) fn parameters(&mut self, ui: &mut Ui, r: Rect) {
         let (x, y, w) = (r.left(), r.top(), r.width());
+        if button(
+            ui,
+            rect(r.right() - 268., y + 13., 125., 34.),
+            ico::FADERS,
+            "管理与写入",
+            false,
+        )
+        .clicked()
+        {
+            self.navigate(5);
+            return;
+        }
+        let mut editing = None;
         let m = &mut self.monitor;
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect(x + 19., y + 14., 260., 35.)));
         let title = m.nodes.get(&self.selected).map_or("选择节点".into(), |n| {
@@ -575,6 +599,7 @@ impl App {
         );
         let ready = m.local.is_some()
             && !m.fetching()
+            && !self.services.busy()
             && m.nodes.get(&self.selected).is_some_and(|n| n.online(m.now));
         if ready {
             if button(
@@ -660,10 +685,15 @@ impl App {
                 );
             }
             let res = hit(ui, rr, ("param", i));
-            if res.clicked() {
+            if res.double_clicked() && ready {
+                editing = Some(name.clone());
+            } else if res.clicked() {
                 ui.ctx().copy_text(format!("{name} = {}", p.value));
             }
-            res.on_hover_text(format!("{name} = {}   ·   点击复制", p.value));
+            res.on_hover_text(format!(
+                "{name} = {}   ·   点击复制，主动模式下双击编辑",
+                p.value
+            ));
         });
         text(
             ui,
@@ -674,10 +704,14 @@ impl App {
             } else if m.local.is_none() {
                 "在连接设置中应用本地节点 ID 后可读取参数。"
             } else {
-                "按索引读取 GetSet，仅查询，不修改设备参数。"
+                "双击参数编辑，或进入「管理与写入」查看差异、复读和保存配置。"
             },
             13.,
             MUTED,
         );
+        if let Some(name) = editing {
+            self.navigate(5);
+            self.edit_param(&name);
+        }
     }
 }

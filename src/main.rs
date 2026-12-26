@@ -22,6 +22,8 @@ fn main() -> eframe::Result<()> {
         "DroneCAN GUI Tool",
         eframe::NativeOptions {
             viewport,
+            // 主动面板按命令周期申请重绘，避免显示器垂直同步额外限制其调度频率。
+            vsync: false,
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(ui::App::new(&cc.egui_ctx)))),

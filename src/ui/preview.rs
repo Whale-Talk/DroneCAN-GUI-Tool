@@ -10,17 +10,31 @@ impl App {
             self.replay.paused = true;
             self.light_messages = std::env::var("DRONECAN_LIGHT").is_ok_and(|value| value == "1");
             if let Ok(page) = std::env::var("DRONECAN_PAGE") {
-                self.page = page.parse().unwrap_or(0);
+                let n = page.parse().unwrap_or(0);
+                self.page = n.min(7);
+                if (8..=12).contains(&n) {
+                    self.work.preview(n);
+                }
+                if n == 13 {
+                    self.setup = true;
+                }
+                ctx.style_mut(|s| s.animation_time = 0.0);
             }
         }
         self.count += 1;
-        if self.count == 6 {
+        if self.count == 14 {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
         }
         let close = ctx.input(|input| {
             for ev in &input.events {
                 if let Event::Screenshot { image, .. } = ev {
-                    let path = std::path::Path::new(&dir).join(format!("page-{}.png", self.page));
+                    let path = std::path::Path::new(&dir).join(format!(
+                        "page-{}.png",
+                        std::env::var("DRONECAN_PAGE")
+                            .ok()
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(self.page)
+                    ));
                     let file = std::fs::File::create(path).unwrap();
                     let mut enc =
                         png::Encoder::new(file, image.width() as u32, image.height() as u32);

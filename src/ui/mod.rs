@@ -1,9 +1,15 @@
+mod adapters;
+mod panels;
+mod services;
+mod workbench;
+use dronecan_gui_tool::{panels::Panels, services::Services};
+use workbench::Workbench;
 mod messages;
 mod style;
 mod views;
 use dronecan_gui_tool::{
     capture::{self, Log},
-    link::{Config, Connection, Event as BusEvent, SPEEDS},
+    link::{Connection, Event as BusEvent},
     model::Monitor,
 };
 use eframe::egui::*;
@@ -14,12 +20,15 @@ use std::{
 };
 use style::*;
 
-const PAGES: [(&str, &str); 5] = [
+const PAGES: [(&str, &str); 8] = [
     (ico::GRAPH, "节点监视"),
     (ico::WAVEFORM, "总线报文"),
     (ico::CHART_LINE, "实时曲线"),
     (ico::SLIDERS_HORIZONTAL, "节点参数"),
     (ico::TERMINAL_WINDOW, "调试日志"),
+    (ico::CPU, "节点管理"),
+    (ico::FADERS, "设备面板"),
+    (ico::WRENCH, "调试工具"),
 ];
 
 #[derive(Default)]
@@ -34,6 +43,11 @@ struct Replay {
 
 pub struct App {
     monitor: Monitor,
+    services: Services,
+    service_ui: services::ServiceUi,
+    panels: Panels,
+    panel_ui: panels::PanelUi,
+    work: Workbench,
     replay: Replay,
     link: Option<Connection>,
     ready: bool,
@@ -45,17 +59,14 @@ pub struct App {
     search: String,
     signal: String,
     frozen: Option<Vec<dronecan_gui_tool::model::Row>>,
+    logs: std::collections::VecDeque<dronecan_gui_tool::model::Row>,
+    log_stopped: bool,
     pressed_payload: Option<Vec<u8>>,
     message_tab: usize,
     light_messages: bool,
     node_filter: Option<u8>,
     setup: bool,
-    serial: bool,
-    ports: Vec<String>,
-    port: String,
-    baud: String,
-    speed: usize,
-    bus: u8,
+    adapters: adapters::Adapters,
     local: u8,
     note: String,
     until: Instant,
@@ -68,6 +79,11 @@ impl App {
         install(ctx);
         let mut app = Self {
             monitor: Monitor::default(),
+            services: Default::default(),
+            service_ui: Default::default(),
+            panels: Default::default(),
+            panel_ui: Default::default(),
+            work: Workbench::default(),
             replay: Replay::default(),
             link: None,
             ready: false,
@@ -79,17 +95,14 @@ impl App {
             search: String::new(),
             signal: String::new(),
             frozen: None,
+            logs: Default::default(),
+            log_stopped: false,
             pressed_payload: None,
             message_tab: 0,
             light_messages: false,
             node_filter: None,
             setup: false,
-            serial: true,
-            ports: vec![],
-            port: String::new(),
-            baud: "115200".into(),
-            speed: 8,
-            bus: 0,
+            adapters: Default::default(),
             local: 127,
             note: String::new(),
             until: Instant::now(),
@@ -97,6 +110,7 @@ impl App {
             count: 0,
         };
         app.demo();
+        app.work.init_custom();
         app
     }
     fn demo(&mut self) {
@@ -117,15 +131,47 @@ impl App {
             ..Default::default()
         };
     }
-    fn reset(&mut self) {
+    fn end_session(&mut self) {
+        self.monitor.pending.clear();
+        self.panels.leave(&mut self.monitor);
+        if self.ready
+            && let Some(link) = &self.link
+            && !self.monitor.pending.is_empty()
+            && let Err(e) = link.finish(std::mem::take(&mut self.monitor.pending))
+        {
+            self.toast(format!("停止帧未确认，检查设备状态。{e}"));
+        }
+        self.monitor.stop();
+        self.monitor.fd = false;
         self.link = None;
         self.ready = false;
+        self.services = Default::default();
+        self.service_ui = Default::default();
+        self.panels = Default::default();
+        self.panel_ui = Default::default();
+        self.work.reset_session();
+    }
+    fn reset(&mut self) {
+        self.end_session();
+        self.clear_session_data();
+        self.page = 0;
+    }
+    fn clear_session_data(&mut self) {
+        self.services = Default::default();
+        self.service_ui = Default::default();
+        self.panels = Default::default();
+        self.panel_ui = Default::default();
+        self.work.reset_session();
         self.replay = Replay::default();
+        let fd = self.monitor.fd;
         self.monitor = Monitor::default();
+        self.monitor.fd = fd;
         self.selected = 0;
         self.search.clear();
         self.pressed_payload = None;
         self.message_tab = 0;
+        self.logs.clear();
+        self.log_stopped = false;
         self.filter.clear();
         self.signal.clear();
         self.node_filter = None;
@@ -135,6 +181,7 @@ impl App {
     }
     fn toast(&mut self, msg: impl Into<String>) {
         self.note = msg.into();
+        self.work.notice(self.monitor.now, &self.note);
         self.until = Instant::now() + Duration::from_secs(5);
     }
 
@@ -185,62 +232,139 @@ impl App {
             }
         }
     }
-    fn advance(&mut self, delta: f64) {
+    /// 在同一条事件流中处理接收、发送和总线边界，切换前的帧不得进入新会话。
+    fn deliver(
+        &mut self,
+        t: f64,
+        tx: bool,
+        frame: dronecan_gui_tool::wire::Frame,
+    ) -> Result<(), String> {
         let m = &mut self.monitor;
+        let before = m.transfers;
+        let active = m.local.is_some();
+        m.now = t;
+        m.push(t, tx, frame);
+        self.work.frame(m);
+        if active && m.local.is_none() {
+            return Err("本地节点 ID 冲突，已中断连接及未发送任务".into());
+        }
+        if let Some(id) = m.identity_change {
+            self.services.identity_changed(id);
+            self.service_ui = Default::default();
+            self.panels.leave(m);
+            self.panels = Default::default();
+            self.panel_ui = Default::default();
+            self.work.reset_session();
+        }
+        if m.transfers != before
+            && let Some(row) = m.rows.pop_back()
+        {
+            self.services.observe(m, &row);
+            self.panels.observe(m, &row);
+            self.work.observe(m, &row);
+            if !self.log_stopped && row.h.dest.is_none() && row.h.kind == 16383 {
+                if self.logs.len() >= 4096 {
+                    self.logs.pop_front();
+                }
+                self.logs.push_back(row.clone());
+            }
+            m.rows.push_back(row);
+        }
+        Ok(())
+    }
+    fn fail_session(&mut self, why: String) {
+        self.ready = false;
+        self.end_session();
+        self.source = "连接已中断".into();
+        self.toast(why);
+    }
+    fn flush_commands(&mut self) {
+        if let Some(link) = &self.link
+            && self.ready
+            && self
+                .monitor
+                .pending
+                .drain(..)
+                .any(|f| link.outgoing.send(f).is_err())
+        {
+            self.fail_session("驱动已关闭".into());
+        }
+    }
+    fn advance(&mut self, delta: f64) {
         if let Some(link) = &self.link {
-            let now = m.now + delta;
-            let mut error = None;
-            for event in link.events.try_iter().take(8192) {
+            let epoch = link.started_at;
+            for _ in 0..8192 {
+                let event = match self.link.as_ref().unwrap().events.try_recv() {
+                    Ok(e) => e,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.fail_session("适配器收发线程已退出".into());
+                        return;
+                    }
+                };
                 match event {
                     BusEvent::Ready => self.ready = true,
-                    BusEvent::Rx(f) => m.push(now, false, f),
-                    BusEvent::Tx(f) => m.push(now, true, f),
-                    BusEvent::Dropped(n) => m.dropped += n,
-                    BusEvent::Failed(e) => error = Some(e),
-                }
-            }
-            m.tick(now);
-            for f in m.pending.drain(..) {
-                let _ = link.outgoing.send(f);
-            }
-            if let Some(e) = error {
-                m.stop();
-                self.link = None;
-                self.ready = false;
-                self.source = "连接失败".into();
-                m.notice = e;
-            }
-        } else {
-            let r = &mut self.replay;
-            if !r.paused && !r.frames.is_empty() {
-                r.elapsed += delta;
-                for _ in 0..16384 {
-                    let Some((ts, f)) = r.frames.get(r.index) else {
-                        if r.demo {
-                            r.offset += 30.05;
-                            r.index = 0;
-                            continue;
+                    BusEvent::BusChanged { bus, filtered } => self.apply_bus_change(bus, filtered),
+                    BusEvent::Stamped { at, tx, frame } => {
+                        if let Err(reason) = self.deliver(
+                            at.saturating_duration_since(epoch).as_secs_f64(),
+                            tx,
+                            frame,
+                        ) {
+                            self.fail_session(reason);
+                            return;
                         }
-                        r.paused = true;
-                        r.elapsed = m.now;
-                        break;
-                    };
-                    let t = r.offset + *ts as f64 / 1e6;
-                    if t > r.elapsed {
-                        break;
                     }
-                    m.push(t, false, f.clone());
-                    m.now = t;
-                    r.index += 1;
+                    BusEvent::Dropped(n) => self.monitor.dropped += n,
+                    BusEvent::Failed(e) => {
+                        self.fail_session(e);
+                        return;
+                    }
                 }
-                let now = if let Some((ts, _)) = r.frames.get(r.index) {
-                    r.elapsed.min(r.offset + *ts as f64 / 1e6)
-                } else {
-                    m.now
-                };
-                m.tick(now);
             }
+            let m = &mut self.monitor;
+            m.tick(epoch.elapsed().as_secs_f64());
+            if self.ready {
+                self.services.tick(m);
+                self.panels.tick(m);
+                self.work.tick(m);
+                self.flush_commands();
+            }
+        } else if !self.replay.paused && !self.replay.frames.is_empty() {
+            self.replay.elapsed += delta;
+            for _ in 0..16384 {
+                let r = &mut self.replay;
+                let Some((ts, f)) = r.frames.get(r.index) else {
+                    if r.demo {
+                        r.offset += 30.05;
+                        r.index = 0;
+                        continue;
+                    }
+                    r.paused = true;
+                    r.elapsed = self.monitor.now;
+                    break;
+                };
+                let t = r.offset + *ts as f64 / 1e6;
+                if t > r.elapsed {
+                    break;
+                }
+                let frame = f.clone();
+                r.index += 1;
+                // 回放没有本地 ID，不进入任何驱动发送队列。
+                if let Err(e) = self.deliver(t, false, frame) {
+                    self.replay.paused = true;
+                    self.toast(e);
+                    break;
+                }
+            }
+            let r = &self.replay;
+            let now = r.frames.get(r.index).map_or(self.monitor.now, |(ts, _)| {
+                r.elapsed.min(r.offset + *ts as f64 / 1e6)
+            });
+            self.monitor.tick(now);
+            self.work.tick(&mut self.monitor);
         }
+        let m = &mut self.monitor;
         if !m.nodes.contains_key(&self.selected)
             && let Some(id) = m.nodes.keys().next()
         {
@@ -251,139 +375,13 @@ impl App {
             self.toast(msg);
         }
     }
-    fn rescan(&mut self) {
-        self.ports = serialport::available_ports()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.port_name)
-            .collect();
-        if self.port.is_empty()
-            && let Some(p) = self.ports.first()
-        {
-            self.port = p.clone();
-        }
-    }
-    fn dialog(&mut self, ctx: &Context) {
-        let mut open = self.setup;
-        Window::new("连接设置")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width(380.);
-                ui.spacing_mut().item_spacing = vec2(10., 12.);
-                if self.link.is_some() {
-                    ui.label(format!(
-                        "{}   {}",
-                        self.source,
-                        if self.ready {
-                            "已连接"
-                        } else {
-                            "正在连接"
-                        }
-                    ));
-                    if let Some(id) = self.monitor.local {
-                        ui.label(format!("本地节点 ID    {id}"));
-                    } else if self.ready {
-                        ui.label("匿名监听中。设置 ID 后将广播心跳并查询节点信息。");
-                        ui.horizontal(|ui| {
-                            ui.label("本地节点 ID");
-                            ui.add(DragValue::new(&mut self.local).range(1..=127));
-                            let used = self.monitor.nodes.contains_key(&self.local);
-                            if ui.add_enabled(!used, Button::new("应用")).clicked() {
-                                self.monitor.activate(self.local);
-                                self.setup = false;
-                            }
-                            if used {
-                                ui.colored_label(RED, "ID 已被占用");
-                            }
-                        });
-                        ui.label("请确认该 ID 在总线上未被其他设备使用。");
-                    }
-                    if ui.button("断开连接").clicked() {
-                        self.link = None;
-                        self.ready = false;
-                        self.monitor.stop();
-                        self.source = "已断开".into();
-                        self.setup = false;
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.serial, true, "串口  SLCAN");
-                        ui.selectable_value(&mut self.serial, false, "UDP 组播");
-                    });
-                    if self.serial {
-                        ui.horizontal(|ui| {
-                            ui.label("设备端口");
-                            ui.add(
-                                TextEdit::singleline(&mut self.port)
-                                    .hint_text("COM3")
-                                    .desired_width(125.),
-                            );
-                            ComboBox::from_id_salt("port")
-                                .selected_text("选择端口")
-                                .width(95.)
-                                .show_ui(ui, |ui| {
-                                    for p in &self.ports {
-                                        ui.selectable_value(&mut self.port, p.clone(), p);
-                                    }
-                                });
-                            if ui.button("刷新").clicked() {
-                                self.rescan();
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("串口波特率");
-                            ui.add(TextEdit::singleline(&mut self.baud).desired_width(110.));
-                            ui.label("CAN 速率");
-                            ComboBox::from_id_salt("speed")
-                                .selected_text(format!("{} kbps", SPEEDS[self.speed] / 1000))
-                                .show_ui(ui, |ui| {
-                                    for (i, b) in SPEEDS.iter().enumerate().rev() {
-                                        ui.selectable_value(
-                                            &mut self.speed,
-                                            i,
-                                            format!("{} kbps", b / 1000),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.label("连接时按 SLCAN 标准初始化适配器。");
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.label("逻辑总线");
-                            ui.add(DragValue::new(&mut self.bus).range(0..=255));
-                            ui.label(format!("239.65.82.{}:57732", self.bus));
-                        });
-                    }
-                    ui.colored_label(MUTED, "默认匿名监听。连接后可在此处设置本地节点 ID。");
-                    let baud = self.baud.parse::<u32>().unwrap_or(0);
-                    let ok = !self.serial || (!self.port.trim().is_empty() && baud > 0);
-                    if ui.add_enabled(ok, Button::new("连接设备")).clicked() {
-                        self.reset();
-                        let config = if self.serial {
-                            self.source = format!("SLCAN  ·  {}", self.port.trim());
-                            Config::Slcan {
-                                port: self.port.trim().into(),
-                                baud,
-                                speed: self.speed,
-                            }
-                        } else {
-                            self.source = format!("mcast:{}", self.bus);
-                            Config::Multicast(self.bus)
-                        };
-                        self.link = Some(Connection::open(config));
-                        self.setup = false;
-                    }
-                }
-            });
-        self.setup &= open;
-    }
-
     fn navigate(&mut self, page: usize) {
         if self.page == page {
             return;
+        }
+        if self.page == 6 {
+            self.panels.leave(&mut self.monitor);
+            self.panel_ui.cancel_pending();
         }
         self.page = page;
         self.pressed_payload = None;
@@ -427,29 +425,26 @@ impl App {
                 text(ui, left + 41., cy, title, 16., TEXT);
             }
         }
-        line(ui, left, 367., nav - left, 367., BORDER);
+        line(ui, left, 509., nav - left, 509., BORDER);
+        let pitch = (nav - 20.) / 3.;
         for (i, (ic, name)) in [
-            (ico::FOLDER_OPEN, "打开日志"),
-            (ico::DOWNLOAD_SIMPLE, "导出日志"),
-            (ico::PLAY_CIRCLE, "示例回放"),
+            (ico::FOLDER_OPEN, "打开"),
+            (ico::DOWNLOAD_SIMPLE, "导出"),
+            (ico::PLAY_CIRCLE, "示例"),
         ]
         .iter()
         .enumerate()
         {
-            let rr = rect(
-                left - 12.,
-                388. + i as f32 * 47.,
-                nav - 2. * left + 24.,
-                42.,
-            );
-            let res = hit(ui, rr, ("file", i));
+            let rr = rect(10. + pitch * i as f32, 523., pitch, 57.);
+            let res = hit(ui, rr, ("file", i))
+                .on_hover_text(["打开 CAN 日志", "导出 CAN 日志", "示例回放"][i]);
             let enabled = i == 1 || self.link.is_none();
             if res.hovered() && enabled {
-                fill(ui, rr, 22, LIGHT);
+                fill(ui, rr, 14, LIGHT);
             }
             let c = if enabled { TEXT } else { MUTED };
-            center(ui, pos2(left + 12., rr.center().y), ic, 22., c);
-            text(ui, left + 41., rr.center().y, name, 15., c);
+            center(ui, rr.center() - vec2(0., 10.), ic, 21., c);
+            center(ui, rr.center() + vec2(0., 13.), name, 12.5, c);
             if res.clicked() {
                 if !enabled {
                     self.toast("请先断开设备连接");
@@ -624,6 +619,9 @@ impl App {
         );
     }
     fn restart(&mut self) {
+        self.end_session();
+        self.logs.clear();
+        self.log_stopped = false;
         self.replay.elapsed = 0.;
         self.replay.index = 0;
         self.replay.offset = 0.;
@@ -637,6 +635,11 @@ impl App {
     fn draw(&mut self, ctx: &Context) {
         let dt = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
+        if (self.setup || !ctx.input(|i| i.focused)) && self.panels.drive.active().is_some() {
+            self.panels.drive.stop(&mut self.monitor);
+        }
+        self.work.shortcuts(ctx);
+        self.panel_shortcuts(ctx);
         self.advance(if self.link.is_some() { dt } else { dt.min(0.2) });
         CentralPanel::default().frame(egui_frame()).show(ctx, |ui| {
             let r = ui.max_rect();
@@ -647,12 +650,23 @@ impl App {
                 0 => self.dashboard(ui, content),
                 1 | 4 => self.messages(ui, content),
                 2 => self.chart(ui, content),
-                _ => self.parameters(ui, content),
+                3 => self.parameters(ui, content),
+                5 => self.service_page(ui, content),
+                6 => self.panels_page(ui, content),
+                _ => self.tools_page(ui, content),
             }
         });
+        self.work.windows(ctx, &mut self.monitor);
+        if self.work.adapter {
+            self.work.adapter = false;
+            self.open_adapter_panel();
+        }
+        self.adapter_panel(ctx);
         if self.setup {
             self.dialog(ctx);
         }
+        // 发送用户刚确认的操作，不等待下一帧的计时器，也不跨会话暂存。
+        self.flush_commands();
         if Instant::now() < self.until {
             Area::new(Id::new("notice"))
                 .order(Order::Foreground)
@@ -669,7 +683,11 @@ impl App {
         }
         #[cfg(feature = "preview")]
         self.preview(ctx);
-        ctx.request_repaint_after(Duration::from_millis(if self.ready { 25 } else { 60 }));
+        ctx.request_repaint_after(Duration::from_millis(
+            self.panels
+                .repaint_ms()
+                .unwrap_or(if self.ready { 16 } else { 60 }),
+        ));
     }
 }
 
@@ -681,6 +699,9 @@ fn egui_frame() -> Frame {
 mod preview;
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.end_session();
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.draw(ctx);
     }

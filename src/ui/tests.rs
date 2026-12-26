@@ -164,3 +164,71 @@ fn copy_tracks_the_message_under_the_pointer_on_press() {
             .any(|cmd| matches!(cmd,OutputCommand::CopyText(s) if *s==original))
     );
 }
+
+#[test]
+fn a_reused_node_id_does_not_inherit_parameters() {
+    use dronecan_gui_tool::wire::Header;
+    let c = Context::default();
+    let mut app = App::new(&c);
+    let mut info = app
+        .monitor
+        .rows
+        .iter()
+        .find(|r| r.h.source == 51 && r.h.kind == 1 && r.h.dest.is_some() && !r.h.request)
+        .unwrap()
+        .payload
+        .clone();
+    assert!(!app.monitor.nodes[&51].params.is_empty());
+    app.monitor.activate(127);
+    app.monitor.fetch_params(51);
+    assert!(app.monitor.fetching());
+    app.monitor.nodes.get_mut(&51).unwrap().params = app.monitor.nodes[&42].params.clone();
+    app.edit_param("GPS_RATE_MS");
+    info[24] ^= 0x42;
+    info[..4].copy_from_slice(&99999_u32.to_le_bytes());
+    for f in Header::service(51, 10, 1, false, 30).frames(12, &info) {
+        app.deliver(15.2, false, f).unwrap();
+    }
+    assert!(app.monitor.nodes[&51].params.is_empty());
+    assert!(!app.monitor.fetching());
+    assert_eq!(app.monitor.identity_change, Some(51));
+    assert!(!app.services.busy());
+}
+
+#[test]
+fn navigating_tools_views_never_activates_hardware() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.replay.paused = true;
+    render(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, 82., 472.);
+    assert_eq!(app.page, 7);
+    for y in [158., 219., 280., 341., 463.] {
+        app.work = Default::default();
+        render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, 415., y);
+        for _ in 0..2 {
+            render(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            app.link.is_none() && app.monitor.local.is_none() && app.monitor.pending.is_empty()
+        );
+    }
+}
+
+#[test]
+fn changing_bus_clears_previous_snapshots_before_new_frames() {
+    let mut app = App::new(&Context::default());
+    app.monitor.fd = true;
+    app.apply_bus_change(2, false);
+    assert!(app.monitor.nodes.is_empty() && app.monitor.rows.is_empty());
+    assert!(app.monitor.fd && app.monitor.local.is_none());
+    app.deliver(
+        0.7,
+        false,
+        dronecan_gui_tool::wire::Frame::new(0x14015513, vec![0, 0, 0, 0, 0, 0, 0, 0xc0]),
+    )
+    .unwrap();
+    assert_eq!(app.monitor.nodes.len(), 1);
+    assert!(app.monitor.nodes.contains_key(&19));
+}

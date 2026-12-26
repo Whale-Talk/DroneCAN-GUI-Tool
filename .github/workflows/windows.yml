@@ -10,6 +10,12 @@ permissions:
   contents: read
 
 jobs:
+  linux-socketcan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux drivers and run offline tests
+        run: cargo test --locked
   test-build:
     runs-on: windows-latest
     steps:
@@ -32,6 +38,9 @@ jobs:
           New-Item -ItemType Directory dist
           Copy-Item target/release/dronecan-gui-tool.exe 'dist/DroneCAN GUI Tool.exe'
           Copy-Item LICENSE, README.md, THIRD_PARTY.md dist/
+          Copy-Item -Recurse docs dist/
+          New-Item -ItemType Directory dist/assets
+          Copy-Item assets/DSDL-LICENSE.txt, assets/demo.can dist/assets/
       - uses: actions/upload-artifact@v4
         with:
           name: DroneCAN-GUI-Tool-windows-x64

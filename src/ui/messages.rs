@@ -77,6 +77,20 @@ fn node_tone(id: u8) -> Tone {
     COLORS[id.wrapping_mul(108) as usize * COLORS.len() / 256]
 }
 
+/// 原始帧和已解码传输的方向、节点和类型共享同一组颜色。
+pub(super) fn raw_cell(h: Header, tx: bool, tid: u8, column: usize) -> Color32 {
+    let p = Palette { light: true };
+    p.ink(match column {
+        0 if tx => Pink,
+        0 => Mint,
+        4 | 5 => [Sky, Cyan, Purple, Mint, Lime, Pink][(h.kind as usize + tid as usize) % 6],
+        6 => node_tone(h.source),
+        7 => h.dest.map_or(Gray, node_tone),
+        8 => kind_tone(h),
+        _ => Plain,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Level {
     Debug,
@@ -356,21 +370,12 @@ impl App {
         self.frozen = if self.frozen.is_some() {
             None
         } else {
-            Some(
-                self.monitor
-                    .rows
-                    .iter()
-                    .rev()
-                    .map(|r| Row {
-                        t: r.t,
-                        tx: r.tx,
-                        h: r.h,
-                        tid: r.tid,
-                        summary: r.summary.clone(),
-                        payload: r.payload.clone(),
-                    })
-                    .collect(),
-            )
+            let source = if self.page == 4 {
+                &self.logs
+            } else {
+                &self.monitor.rows
+            };
+            Some(source.iter().rev().cloned().collect())
         };
     }
 
@@ -410,6 +415,51 @@ impl App {
                 .clicked()
             {
                 self.node_filter = None;
+            }
+            if !debug
+                && button(
+                    ui,
+                    rect(r.right() - 277., y - 18., 116., 36.),
+                    ico::BINARY,
+                    "原始帧",
+                    false,
+                )
+                .clicked()
+            {
+                self.work.open_bus();
+            }
+            if debug {
+                if button(
+                    ui,
+                    rect(r.right() - 386., y - 18., 90., 36.),
+                    ico::TRASH,
+                    "清空",
+                    false,
+                )
+                .clicked()
+                {
+                    self.logs.clear();
+                    self.frozen = None;
+                }
+                if button(
+                    ui,
+                    rect(r.right() - 286., y - 18., 126., 36.),
+                    if self.log_stopped {
+                        ico::PLAY
+                    } else {
+                        ico::STOP
+                    },
+                    if self.log_stopped {
+                        "开始捕获"
+                    } else {
+                        "停止捕获"
+                    },
+                    false,
+                )
+                .clicked()
+                {
+                    self.log_stopped = !self.log_stopped;
+                }
             }
             if button(
                 ui,
@@ -523,6 +573,8 @@ impl App {
         let accepts = |row: &&Row| matches(row, debug, self.message_tab, self.node_filter, &q);
         let rows: Vec<&Row> = if let Some(f) = &self.frozen {
             f.iter().filter(accepts).collect()
+        } else if debug {
+            self.logs.iter().rev().filter(accepts).collect()
         } else {
             self.monitor.rows.iter().rev().filter(accepts).collect()
         };
@@ -597,7 +649,11 @@ impl App {
                 ui,
                 x + pad,
                 r.bottom() - 20.,
-                "最近 4,096 条传输    ·    悬停查看详情，单击复制载荷",
+                if debug {
+                    "独立保留最近 4,096 条日志    ·    只停止日志捕获不影响其他窗口"
+                } else {
+                    "最近 4,096 条传输    ·    悬停查看详情，单击复制载荷"
+                },
                 12.5,
                 p.ink(Gray),
             );

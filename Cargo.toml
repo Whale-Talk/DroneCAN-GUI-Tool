@@ -1,6 +1,6 @@
 [package]
 name = "dronecan-gui-tool"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "An independent Rust desktop GUI for DroneCAN diagnostics"
@@ -14,6 +14,25 @@ png = { version = "0.17", optional = true }
 serialport = { version = "4.7", default-features = false }
 socket2 = "0.6"
 half = "2.6"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+flate2 = "1"
+rusqlite = { version = "0.37", features=["bundled"] }
+ed25519-dalek = {version="2.2",features=["hazmat"]}
+blake2 = "0.10"
+getrandom = "0.3"
+zeroize = "1.8"
+sha2 = "0.10"
+subtle = "2.6"
+libloading = "0.8"
+regex = "1"
+rhai = {version="1.23",features=["serde"]}
+egui_plot = "0.33"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [features]
 preview = ["dep:png"]

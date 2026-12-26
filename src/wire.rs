@@ -1,4 +1,4 @@
-//! 经典 CAN 上的 DroneCAN v0。传输的 CRC 初值来自对应 DSDL 签名。
+//! 经典 CAN 与 CAN FD 上的 DroneCAN v0。传输的 CRC 初值来自对应 DSDL 签名。
 //! 未知类型可以查看原始载荷，但不能将其当作校验通过的已知类型解码。
 use std::collections::HashMap;
 
@@ -132,45 +132,83 @@ impl Header {
     }
 
     pub fn name(self) -> String {
-        self.spec().map(|s| s.0.to_owned()).unwrap_or_else(|| {
-            format!(
-                "{} #{}",
-                if self.dest.is_some() {
-                    "Service"
-                } else {
-                    "Message"
-                },
-                self.kind
-            )
-        })
+        self.spec()
+            .map(|s| s.0.to_owned())
+            .or_else(|| crate::dsdl::info(self).map(|i| i.name))
+            .unwrap_or_else(|| {
+                format!(
+                    "{} #{}",
+                    if self.dest.is_some() {
+                        "Service"
+                    } else {
+                        "Message"
+                    },
+                    self.kind
+                )
+            })
     }
 
     pub fn frames(self, tid: u8, data: &[u8]) -> Vec<Frame> {
-        if data.len() <= 7 {
-            let mut bytes = data.to_vec();
-            bytes.push(0xc0 | (tid & 31));
-            return vec![Frame::new(self.id(), bytes)];
+        self.try_frames(tid, data, false)
+            .expect("合法的经典 CAN 传输")
+    }
+
+    /// 调用者提供经典 CAN 的尾数组优化载荷。FD 在计算 CRC 前关闭 TAO 并补齐最后一帧的 DLC。
+    pub fn try_frames(self, tid: u8, data: &[u8], fd: bool) -> Result<Vec<Frame>, String> {
+        if self.priority > 31
+            || self.source > 127
+            || self
+                .dest
+                .is_some_and(|d| d == 0 || d > 127 || self.source == 0 || self.kind > 255)
+            || (self.source == 0 && (self.kind > 3 || data.len() > 7))
+            || data.len() > 4096
+        {
+            return Err("非法 DroneCAN 标识符或长度".into());
         }
-        let (_, seed) = self
-            .spec()
-            .expect("sending requires a known DSDL signature");
-        let mut bytes = crc16(seed, data).to_le_bytes().to_vec();
-        bytes.extend(data);
-        let count = bytes.len().div_ceil(7);
-        bytes
-            .chunks(7)
-            .enumerate()
-            .map(|(i, p)| {
-                let mut d = p.to_vec();
-                d.push(
-                    (tid & 31)
-                        | ((i as u8 & 1) << 5)
-                        | (u8::from(i == 0) << 7)
-                        | (u8::from(i + 1 == count) << 6),
-                );
-                Frame::new(self.id(), d)
-            })
-            .collect()
+        let mut bytes = if fd {
+            crate::dsdl::transcode(self, data, true)?
+        } else {
+            data.to_vec()
+        };
+        let capacity = if fd { 63 } else { 7 };
+        let multi = bytes.len() > capacity;
+        if fd {
+            let remain = (bytes.len() + usize::from(multi) * 2) % capacity;
+            // 正好填满 63 个数据字节时无需额外帧。
+            if remain != 0 {
+                let need = remain + 1;
+                let rounded = [8usize, 12, 16, 20, 24, 32, 48, 64]
+                    .into_iter()
+                    .find(|n| *n >= need)
+                    .unwrap();
+                if need > 8 {
+                    bytes.resize(bytes.len() + rounded - need, 0);
+                }
+            }
+        }
+        if multi {
+            let seed = crate::dsdl::seed(self).ok_or("未知类型的多帧传输需要 DSDL")?;
+            let crc = crc16(seed, &bytes);
+            bytes.splice(..0, crc.to_le_bytes());
+        }
+        let count = bytes.len().div_ceil(capacity).max(1);
+        let mut frames = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut d = bytes[i * capacity..((i + 1) * capacity).min(bytes.len())].to_vec();
+            d.push(
+                (tid & 31)
+                    | ((i as u8 & 1) << 5)
+                    | (u8::from(i == 0) << 7)
+                    | (u8::from(i + 1 == count) << 6),
+            );
+            frames.push(Frame {
+                id: self.id(),
+                data: d,
+                extended: true,
+                fd,
+            });
+        }
+        Ok(frames)
     }
 }
 
@@ -199,11 +237,12 @@ impl Assembler {
         if !frame.valid() {
             return Err("非法 CAN 帧");
         }
-        if !frame.extended || frame.fd || frame.data.is_empty() {
+        if !frame.extended || frame.data.is_empty() {
             return Ok(None);
         }
-        let id = frame.id;
-        let h = Header::from_id(id);
+        let id = frame.id | (u32::from(frame.fd) << 31);
+        let capacity = if frame.fd { 63 } else { 7 };
+        let h = Header::from_id(frame.id);
         let (&tail, data) = frame.data.split_last().unwrap();
         let tid = tail & 31;
         let start = tail & 128 != 0;
@@ -218,11 +257,11 @@ impl Assembler {
                 return Ok(Some(Transfer {
                     header: h,
                     tid,
-                    payload: data.to_vec(),
+                    payload: normalize(h, data, frame.fd)?,
                     unchecked: false,
                 }));
             }
-            if data.len() != 7 {
+            if data.len() != capacity {
                 return Err("起始帧长度异常");
             }
             if self.parts.len() >= 512 {
@@ -247,7 +286,7 @@ impl Assembler {
         if t - part.time > 2.0
             || tail & 63 != part.next
             || data.is_empty()
-            || (!end && data.len() != 7)
+            || (!end && data.len() != capacity)
             || part.bytes.len() > 4096
         {
             return Err("传输顺序或长度异常");
@@ -261,7 +300,8 @@ impl Assembler {
         }
         let bytes = part.bytes;
         let payload = bytes[2..].to_vec();
-        if let Some((_, seed)) = h.spec()
+        let signature = crate::dsdl::seed(h);
+        if let Some(seed) = signature
             && crc16(seed, &payload) != u16::from_le_bytes([bytes[0], bytes[1]])
         {
             return Err("传输 CRC 校验失败");
@@ -269,8 +309,8 @@ impl Assembler {
         Ok(Some(Transfer {
             header: h,
             tid,
-            payload,
-            unchecked: h.spec().is_none(),
+            payload: normalize(h, &payload, frame.fd)?,
+            unchecked: signature.is_none(),
         }))
     }
 }
@@ -280,4 +320,12 @@ pub fn hex(data: &[u8]) -> String {
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn normalize(header: Header, data: &[u8], fd: bool) -> Result<Vec<u8>, &'static str> {
+    if fd && crate::dsdl::seed(header).is_some() {
+        crate::dsdl::transcode(header, data, false).map_err(|_| "CAN FD 载荷格式错误")
+    } else {
+        Ok(data.to_vec())
+    }
 }

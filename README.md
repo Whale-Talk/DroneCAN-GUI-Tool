@@ -1,72 +1,58 @@
 # DroneCAN GUI Tool
 
-[![Windows](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml/badge.svg)](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)
-[![License](https://img.shields.io/badge/license-MIT-078579)](LICENSE)
+[![Windows 和 Linux 检查](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml/badge.svg)](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)
+[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-用 Rust 和 egui 重写的 DroneCAN 中文桌面工具。可在同一窗口查看节点状态、遥测曲线和实时消息，也支持读取参数和回放日志。可执行文件无需 Python、Qt、浏览器或网络服务。
+中文桌面工具，使用 Rust 和 egui 实现。v0.2.0 保留黑白工作区与彩色消息，并增加节点管理、八个设备面板和可并排使用的调试窗口。双击启动后进入离线演示，无需 Python、Qt 或浏览器。
 
-这是独立维护的项目。界面工作流参考 [DroneCAN GUI Tool v1.2.28](https://github.com/DroneCAN/gui_tool/tree/v1.2.28)，通信沿用 [DroneCAN v0 规范](https://dronecan.github.io/Specification/4.1_CAN_bus_transport_layer/) 与上游 DSDL。未引入私有报文或自定义握手。
+这是独立项目。功能基线为 [DroneCAN GUI Tool v1.2.28](https://github.com/DroneCAN/gui_tool/tree/v1.2.28)，通信遵循 DroneCAN v0 及[原有 DSDL 类型定义](https://github.com/DroneCAN/DSDL)。软件实现、参考报文互操作、物理设备验收分别记录在[功能对照与验证](docs/compatibility.md)中。
 
-![中文节点监视界面，使用软件生成的示例数据](docs/overview.png)
+![节点监视和实时消息，全部使用合成数据](docs/overview.png)
 
 ## 快速体验
 
-在 Windows x64 上，打开 [Windows 构建记录](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)，从成功运行的 Artifacts 中下载压缩包，解压后运行 `DroneCAN GUI Tool.exe`。也可以从源码构建。
+1. Windows x64 用户可从 [GitHub Actions](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml) 成功运行的 Artifacts 下载压缩包，解压运行 **DroneCAN GUI Tool.exe**。也可从源码构建。
+2. 演示会循环回放 30 秒合成日志。选择节点 51 查看左侧电调，点击转速小图打开信号曲线。「查看报文」仅显示与该节点有关的消息。
+3. 在「总线报文」切换广播、请求、响应、告警。太阳或月亮按钮只切换消息区背景。单击复制按下鼠标时那条消息的载荷。「冻结列表」保留快照，后台继续接收。
+4. 按 `Ctrl+Shift+B` 打开原始帧，选择任意一帧查看传输重组，按住 Shift 选择另一帧测量区间。按 `Ctrl+Shift+P` 打开独立绘图窗口，尝试 `msg.rpm` 和过滤条件 `msg.esc_index == 0`。
+5. 侧栏「打开」读取原版二进制 CAN 日志，「导出」写出缓存中的最近 60,000 帧，「示例」恢复演示。切换数据源会清空当前会话，请先导出需要保留的内容。
 
-1. 程序以离线演示启动。示例包含飞控、GNSS、两台电调、电源和空速计。所有数据均为合成数据，警告状态也用于演示。
-2. 在「节点监视」中选中 51 号节点，点击右侧转速小图打开完整曲线。点击「查看参数」或「查看报文」可跳到该节点的记录。
-3. 「打开日志」支持原版 Python DroneCAN 的二进制 CAN 日志。可暂停、继续、从头播放。点击「示例回放」可返回内置演示。
-4. 「导出日志」保存当前缓存中最近 60,000 帧。「冻结列表」只暂停报文列表滚动，采集仍会继续。
+## 工作区
 
-## 查看彩色消息
-
-首页下方显示整条总线的消息。可切换「广播」「请求」「响应」「告警」，也可先冻结列表再展开查看。展开会保留当前分类和冻结内容。太阳或月亮按钮只切换消息区的背景，其他区域保持黑白。
-
-| 字段 | 如何辨认 |
+| 入口 | 功能 |
 | --- | --- |
-| 方向与节点 | RX、TX 有不同箭头和颜色。同一节点作为发送方或接收方时使用相同的颜色。不同节点可能同色，请以编号为准 |
-| 数据类型 | 心跳为蓝、电调为绿、GNSS 为紫、空速为青、电池为粉。服务请求和响应另有文字标识 |
-| 告警 | 节点健康异常、主动报告离线和 WARN、ERROR 日志会加上黄色或红色边线与底色 |
-| 调试日志 | 按 DEBUG、INFO、WARN、ERROR 筛选，分别显示级别、节点、来源和正文。等级由消息字段决定 |
-
-「总线报文」支持搜索类型名称、解码内容或节点编号。悬停查看完整摘要和原始载荷预览，单击复制全部载荷。
-
-[深色报文](docs/monitor.png) · [浅色消息区](docs/light.png) · [分级调试日志](docs/logs.png)
+| 节点监视 | 心跳、上下线、模式、运行时间、软硬件版本、UID 和遥测缩略图 |
+| [总线报文](docs/monitor.png) | 传输方向、节点、类型、T-ID、解码摘要和载荷，支持筛选和冻结 |
+| 实时曲线 | 常用遥测快速查看，另有多窗口 Y–T、X–Y、表达式绘图和 CSV 导出 |
+| 节点参数 | GetSet 索引枚举、查找、复制、双击打开参数编辑 |
+| [调试日志](docs/logs.png) | DEBUG、INFO、WARN、ERROR 独立日志缓存，支持停止捕获、冻结和清空 |
+| [节点管理](docs/services.png) | 节点属性、统计、重启、参数读写与复读、保存和擦除、文件导入导出、动态 ID、文件服务和升级 |
+| [设备面板](docs/equipment.png) | ESC、执行器、RTK、串口转发、统计、RemoteID、好盈电调、遥控器。操作见[设备面板说明](docs/panels.md) |
+| [调试工具](docs/tools.png) | 逐帧监视、独立订阅、绘图、Rhai 控制台、适配器设置和 DSDL 类型库。用法见[调试工具](docs/tools.md) |
 
 ## 接入设备
 
-- **串口 SLCAN** 选择或填写端口，并核对串口波特率和 CAN 速率。默认值为 115200 和 1 Mbps。连接会重置适配器解析器并按所选速率打开通道。
-- **UDP 组播** 选择与对端一致的逻辑总线号。沿用 pydronecan 的 `mcast:N` 格式，使用 `239.65.82.N` 和 UDP 端口 57732。
-- **匿名监听** 连接后默认不发送 DroneCAN 帧。能看到心跳但缺失节点名时，可先观察网络，确认有空闲的本地 ID。
-- **主动查询** 在「连接设置」中显式应用未占用的本地节点 ID 后，程序会发布心跳、请求节点信息并响应信息查询。点击「读取参数」按索引发送只读 GetSet 请求。断开可结束主动会话。
+在「连接设备」选择串口 SLCAN、串口自动识别、DroneCAN UDP 组播、MAVCAN 串口或 UDP/TCP、PCAN-Basic，Linux 也可以使用 SocketCAN。PCAN 需系统安装 PEAK 驱动库，SocketCAN 接口须预先配置。
 
-日志回放与设备连接互斥。连接设备会开启新会话，需留存当前缓存时请先导出。连接设置中的 ID 冲突检查仅依据已观测的节点，无法发现全部静默设备。
+- SLCAN 串口默认 115200，CAN 默认 1 Mbps。连接会初始化适配器。请核对设备和速率。
+- 组播沿用 `mcast:N`，地址为 `239.65.82.N`，端口 57732。MAVCAN 会请求飞控转发 CAN 帧，支持目标系统、总线号、低带宽过滤和 MAVLink 2 签名。
+- 连接后默认匿名，不主动发布 DroneCAN 消息。串口初始化、MAVLink 转发请求和适配器指令仍会与设备交互。确认 ID 空闲后，在「连接设置」应用本地节点 ID，开启心跳、节点信息查询和主动服务。
+- 需要 CAN FD 时，确认总线与适配器均支持，并匹配仲裁段与数据段设置。切换物理总线会开启新会话。
+- **主动控制和写入必须单独确认。** 升级前核对目标和镜像。普通文件共享只添加允许总线节点读取的内容。实机电调和执行器测试应在独立台架进行，移除螺旋桨并确保能够切断动力。
 
-## 当前覆盖范围
+### 使用边界
 
-| 领域 | v0.1.1 已实现 | 当前边界 |
-| --- | --- | --- |
-| 传输 | 经典 CAN 扩展帧，广播及服务识别，单帧与多帧，已知类型 CRC 校验 | CAN FD 帧可留存，未实现 FD 载荷解码。未知多帧类型标记为 CRC 未核验 |
-| 诊断 | 节点状态、软硬件版本、唯一 ID、超时、筛选、复制载荷、调试日志 | 传输列表保留最近 4,096 条，回放文件上限 64 MiB |
-| 遥测 | ESC Status、GNSS Fix2、电池、空速、KeyValue 等常用字段 | 支持的类型与字段是上游的子集，曲线每路最多缓存 3,600 点 |
-| 参数 | GetSet 枚举、当前值、默认值、上下限 | 只读，不支持写入和持久化 |
-| 接口 | SLCAN、UDP 组播、原版二进制日志 | 尚未接入 MAVCAN、SocketCAN、PCAN 原生驱动 |
+尚未用实体飞控、适配器和执行器完成验收。现阶段请保留原版工具。控制周期受操作系统、界面刷新与总线带宽限制。固件传输结束不代表远端刷写成功，需重新核对目标版本。交互控制台改用 Rust 的 Rhai 引擎，旧 IPython 脚本需改写。当前仅支持 DroneCAN v0，未加入其他私有协议。
 
-尚未移植动态节点 ID 分配、固件升级、远程重启、电调或执行器控制、脚本控制台等功能。首版经过离线和本机回环验证，尚未在物理 CAN 台架上验收。请保留原工具供未覆盖的工作流使用。
+## 构建与验证
 
-## 从源码构建
+使用稳定版 Rust 及系统编译工具。Windows 推荐安装 Visual Studio C++ Build Tools 与 Windows SDK，Linux 需桌面图形环境及中文字体。SQLite 通过 rusqlite 随程序构建，PCAN-Basic 在运行时加载。
 
-建议先在 Windows x64 使用稳定版 Rust 和 Visual Studio C++ Build Tools，包含 Windows SDK。GNU 工具链也可使用配套的 MinGW-w64。Windows 中文字体优先使用微软雅黑。
-
-```powershell
+```sh
 cargo run --release --locked
-cargo test --locked
+cargo test --locked --all-features
 cargo fmt --check
-cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-程序入口在 [src/main.rs](src/main.rs)，界面和协议分开实现。参见[架构和互操作验证](docs/compatibility.md)、[总线报文截图](docs/monitor.png)及[第三方说明](THIRD_PARTY.md)。
-
-## License
-
-本项目按 [MIT](LICENSE) 许可发布。DroneCAN 及上游项目名称归各自维护者使用。本仓库与官方发行渠道相互独立。
+查看[源码与互操作验证](docs/compatibility.md)、[浅色消息界面](docs/light.png)、[第三方说明](THIRD_PARTY.md)以及 [MIT 许可证](LICENSE)。

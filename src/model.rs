@@ -21,6 +21,10 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn discovered(&self) -> bool {
+        !self.name.is_empty() || self.attempts >= 10
+    }
+
     pub fn online(&self, now: f64) -> bool {
         self.mode != 7 && now - self.last < 3.0
     }
@@ -128,7 +132,7 @@ pub struct Param {
     pub min: Value,
     pub max: Value,
 }
-fn param(mut b: &[u8]) -> Option<(String, Param)> {
+pub(crate) fn param(mut b: &[u8]) -> Option<(String, Param)> {
     let p = Param {
         value: Value::parse(&mut b, false)?,
         default: Value::parse(&mut b, false)?,
@@ -141,6 +145,7 @@ fn param(mut b: &[u8]) -> Option<(String, Param)> {
     Some((String::from_utf8_lossy(b).into_owned(), p))
 }
 
+#[derive(Clone, Debug)]
 pub struct Row {
     pub t: f64,
     pub tx: bool,
@@ -164,6 +169,12 @@ pub struct Monitor {
     pub nodes: BTreeMap<u8, Node>,
     pub series: BTreeMap<String, Series>,
     pub rows: VecDeque<Row>,
+    pub fd: bool,
+    pub transfers: u64,
+    // 节点短暂重启时仍保留最后一次非零身份，不能把旧设备的草稿带给同 ID 的新硬件。
+    identities: BTreeMap<u8, [u8; 16]>,
+    pub identity_change: Option<u8>,
+    pub history_tx: VecDeque<bool>,
     pub history: VecDeque<(u64, Frame)>,
     pub received: u64,
     pub sent: u64,
@@ -258,15 +269,26 @@ impl Monitor {
             self.notice = format!("正在读取节点 #{id} 的参数");
         }
     }
-    fn queue(&mut self, h: Header, b: &[u8]) -> u8 {
+    pub fn queue(&mut self, h: Header, b: &[u8]) -> u8 {
         let next = self.tids.entry((h.kind, h.dest.unwrap_or(0))).or_default();
         let tid = *next;
         *next = (tid + 1) & 31;
-        self.pending.extend(h.frames(tid, b));
+        self.respond(h, tid, b);
         tid
     }
 
+    pub fn respond(&mut self, h: Header, tid: u8, data: &[u8]) {
+        match h.try_frames(tid, data, self.fd) {
+            Ok(frames) => self.pending.extend(frames),
+            Err(e) => {
+                self.errors += 1;
+                self.notice = e;
+            }
+        }
+    }
+
     pub fn push(&mut self, t: f64, tx: bool, frame: Frame) {
+        self.identity_change = None;
         if tx {
             self.sent += 1
         } else {
@@ -275,12 +297,15 @@ impl Monitor {
         }
         if self.history.len() == 60_000 {
             self.history.pop_front();
+            self.history_tx.pop_front();
         }
+        self.history_tx.push_back(tx);
         let output = if tx { &mut self.tx } else { &mut self.rx }.feed(t, &frame);
         self.history
             .push_back(((t * 1_000_000.).round() as u64, frame));
         match output {
             Ok(Some(tr)) => {
+                self.transfers = self.transfers.wrapping_add(1);
                 let h = tr.header;
                 if !tx && self.local == Some(h.source) {
                     self.stop();
@@ -355,14 +380,35 @@ impl Monitor {
                 info.extend([0, 1]);
                 info.resize(41, 0);
                 info.extend(b"org.dronecan.gui_tool");
-                self.pending
-                    .extend(Header::service(dst, id, 1, false, h.priority).frames(tr.tid, &info));
+                self.respond(
+                    Header::service(dst, id, 1, false, h.priority),
+                    tr.tid,
+                    &info,
+                );
                 Some("查询本地节点信息".into())
             }
             (Some(_), 1, false) if !tx && b.len() >= 41 => {
                 let name = b.get(41 + b[40] as usize..)?;
                 if name.is_empty() || name.len() > 80 {
                     return None;
+                }
+                let uid: [u8; 16] = b[24..40].try_into().ok()?;
+                if uid != [0; 16]
+                    && self
+                        .identities
+                        .insert(id, uid)
+                        .is_some_and(|previous| previous != uid)
+                {
+                    self.identity_change = Some(id);
+                    self.nodes.remove(&id);
+                    if self.fetch.as_ref().is_some_and(|q| q.id == id) {
+                        self.fetch = None;
+                    }
+                    let prefix = format!("#{id}  ");
+                    self.series.retain(|key, _| !key.starts_with(&prefix));
+                    self.pending
+                        .retain(|frame| Header::from_id(frame.id).dest != Some(id));
+                    self.notice = format!("节点 #{id} 的硬件 UID 发生变化，旧参数与操作已撤销");
                 }
                 let n = self.nodes.entry(id).or_insert_with(|| Node {
                     id,
