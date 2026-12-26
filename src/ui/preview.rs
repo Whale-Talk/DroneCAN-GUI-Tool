@@ -12,6 +12,14 @@ impl App {
             if let Ok(page) = std::env::var("DRONECAN_PAGE") {
                 let n = page.parse().unwrap_or(0);
                 self.page = n.min(7);
+                if (50..54).contains(&n) {
+                    self.page = 5;
+                    self.service_ui.set_preview(n - 50);
+                }
+                if (60..68).contains(&n) {
+                    self.page = 6;
+                    self.panel_ui.set_preview(n - 60);
+                }
                 if (8..=12).contains(&n) {
                     self.work.preview(n);
                 }

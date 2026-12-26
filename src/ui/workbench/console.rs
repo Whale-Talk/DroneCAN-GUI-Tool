@@ -539,7 +539,7 @@ impl Console {
                         self.history_at += 1;
                         self.script = self.history[self.history_at].clone();
                     }
-                    if ui.button("加载脚本").clicked()
+                    if file_action(ui, "加载脚本").clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .add_filter("Rhai", &["rhai"])
                             .pick_file()
@@ -549,7 +549,7 @@ impl Console {
                             Err(e) => self.line(e.to_string()),
                         }
                     }
-                    if ui.button("保存脚本").clicked()
+                    if file_action(ui, "保存脚本").clicked()
                         && let Err(e) = save_text("console.rhai", &self.script)
                     {
                         self.line(e);

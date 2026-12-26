@@ -171,7 +171,7 @@ impl Subscriber {
             if ui.button("清空").clicked() {
                 self.reset();
             }
-            if ui.button("保存 YAML").clicked() {
+            if file_action(ui, "保存 YAML").clicked() {
                 let data = if self.paused {
                     self.frozen.concat()
                 } else {
@@ -467,7 +467,7 @@ impl Plotter {
                         .suffix(" s"),
                 );
             }
-            if ui.button("导出 CSV").clicked() {
+            if file_action(ui, "导出 CSV").clicked() {
                 let mut csv = "trace,x,y\n".to_string();
                 for (i, t) in self.traces.iter().enumerate() {
                     for [x, y] in &t.points {

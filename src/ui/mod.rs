@@ -2,6 +2,7 @@ mod adapters;
 mod panels;
 mod services;
 mod workbench;
+mod workspace;
 use dronecan_gui_tool::{panels::Panels, services::Services};
 use workbench::Workbench;
 mod messages;
@@ -381,6 +382,7 @@ impl App {
         }
         if self.page == 6 {
             self.panels.leave(&mut self.monitor);
+            self.flush_commands();
             self.panel_ui.cancel_pending();
         }
         self.page = page;
@@ -438,7 +440,8 @@ impl App {
             let rr = rect(10. + pitch * i as f32, 523., pitch, 57.);
             let res = hit(ui, rr, ("file", i))
                 .on_hover_text(["打开 CAN 日志", "导出 CAN 日志", "示例回放"][i]);
-            let enabled = i == 1 || self.link.is_none();
+            let sending = self.panels.drive.active().is_some();
+            let enabled = !sending && (i == 1 || self.link.is_none());
             if res.hovered() && enabled {
                 fill(ui, rr, 14, LIGHT);
             }
@@ -446,7 +449,9 @@ impl App {
             center(ui, rr.center() - vec2(0., 10.), ic, 21., c);
             center(ui, rr.center() + vec2(0., 13.), name, 12.5, c);
             if res.clicked() {
-                if !enabled {
+                if sending {
+                    self.toast("请先停止广播，再打开文件对话框");
+                } else if !enabled {
                     self.toast("请先断开设备连接");
                 } else {
                     match i {
@@ -655,6 +660,13 @@ impl App {
                 6 => self.panels_page(ui, content),
                 _ => self.tools_page(ui, content),
             }
+        });
+        // 原生文件选择器会阻塞当前线程。主动广播时不能因此挂起停止和超时处理。
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                Id::new("drive_output_running"),
+                self.panels.drive.active().is_some(),
+            )
         });
         self.work.windows(ctx, &mut self.monitor);
         if self.work.adapter {

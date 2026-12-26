@@ -1,5 +1,6 @@
 //! 节点管理。浏览、编辑草稿与执行请求相互分离，危险操作在发送前明确列出目标。
 use super::*;
+use crate::ui::workspace as ws;
 use dronecan_gui_tool::{
     model::{Node, Value},
     services::{
@@ -30,6 +31,13 @@ struct Confirmation {
 #[derive(Default)]
 pub(super) struct ServiceUi {
     tab: Tab,
+    tasks: tasks::TaskState,
+    saved: std::collections::BTreeMap<u8, (String, u64, tasks::TaskState)>,
+    node_search: String,
+    only_alert: bool,
+    base: usize,
+    stats_view: bool,
+    certificate: bool,
     target: u8,
     target_uid: String,
     generation: u64,
@@ -39,251 +47,478 @@ pub(super) struct ServiceUi {
     database: String,
     confirm: Option<Confirmation>,
     feedback: Option<(bool, String)>,
+    last_service_status: String,
 }
 
 fn action_button(ui: &mut Ui, label: &str, enabled: bool, primary: bool) -> Response {
-    let fg = if primary { WHITE } else { INK };
-    let b = Button::new(RichText::new(label).size(14.).color(fg))
-        .corner_radius(20)
-        .min_size(vec2(82., 34.))
-        .fill(if primary { INK } else { WHITE })
-        .stroke(Stroke::new(1_f32, if primary { INK } else { BORDER }));
-    ui.add_enabled(enabled, b)
+    ws::action(ui, enabled, label, primary)
 }
-
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(FontId::new(17., FontFamily::Name(STRONG.into())))
-            .color(INK),
-    );
+    ws::title(ui, title);
 }
-
-fn explain(ui: &mut Ui, msg: impl Into<String>) {
-    ui.colored_label(MUTED, msg.into());
+fn status_color(n: &Node, now: f64) -> Color32 {
+    if !n.online(now) || n.health > 1 {
+        RED
+    } else if n.health == 1 {
+        ORANGE
+    } else {
+        ws::OK
+    }
 }
 fn error(ui: &mut Ui, msg: impl Into<String>) {
     ui.colored_label(RED, msg.into());
 }
 
-fn field(ui: &mut Ui, key: &str, value: impl Into<String>) {
-    ui.label(RichText::new(key).color(MUTED));
-    let value = value.into();
-    ui.add(
-        Label::new(
-            RichText::new(if value.is_empty() {
-                "—".into()
-            } else {
-                value
-            })
-            .monospace()
-            .color(INK),
-        )
-        .wrap()
-        .selectable(true),
-    );
-    ui.end_row();
-}
-
 impl App {
     pub(super) fn edit_param(&mut self, name: &str) {
+        let Some(node) = self.monitor.nodes.get(&self.selected) else {
+            return;
+        };
+        self.service_ui
+            .select_target(node.id, &node.uid, self.services.generation(node.id));
+        self.service_ui.tasks.reveal();
         self.service_ui.tab = Tab::Params;
-        self.service_ui.target = self.selected;
-        self.service_ui.target_uid = self
-            .monitor
-            .nodes
-            .get(&self.selected)
-            .map(|n| n.uid.clone())
-            .unwrap_or_default();
-        self.service_ui.generation = self.services.generation(self.selected);
         self.service_ui.confirm = None;
         self.service_ui.feedback = None;
         self.service_ui.query.clear();
-        self.service_ui.key = name.to_string();
-        self.service_ui.input = self
-            .monitor
-            .nodes
-            .get(&self.selected)
-            .and_then(|n| n.params.get(name))
-            .map(|p| p.value.to_string())
-            .unwrap_or_default();
+        self.service_ui.choose_param(node, name);
     }
 
     pub(super) fn service_page(&mut self, ui: &mut Ui, r: Rect) {
+        ws::apply(ui);
         let state = &mut self.service_ui;
         let s = &mut self.services;
         let m = &mut self.monitor;
-        let tabs = [
-            (Tab::Device, "节点属性"),
-            (Tab::Params, "参数配置"),
-            (Tab::Allocator, "动态 ID 分配"),
-            (Tab::Files, "文件服务"),
-        ];
-        for (i, (kind, name)) in tabs.iter().enumerate() {
-            let bounds = rect(r.left() + 12. + i as f32 * 124., r.top(), 124., 54.);
-            let resp = hit(ui, bounds, ("service_tab", i));
-            if resp.hovered() {
-                fill(ui, bounds, 0, LIGHT);
-            }
-            if resp.clicked() {
-                state.tab = *kind;
-                state.feedback = None;
-            }
-            let active = state.tab == *kind;
-            center(
-                ui,
-                bounds.center(),
-                name,
-                15.,
-                if active { INK } else { MUTED },
-            );
-            if active {
-                fill(
-                    ui,
-                    rect(bounds.center().x - 27., bounds.bottom() - 4., 54., 3.),
-                    2,
-                    INK,
-                );
-            }
+        if s.status != state.last_service_status {
+            state.last_service_status.clone_from(&s.status);
+            state.feedback = None;
         }
-        line(
-            ui,
-            r.left(),
-            r.top() + 54.,
-            r.right(),
-            r.top() + 54.,
-            BORDER,
-        );
+        let tabs = [
+            (ico::IDENTIFICATION_CARD, "节点属性"),
+            (ico::SLIDERS_HORIZONTAL, "参数配置"),
+            (ico::SHARE_NETWORK, "动态 ID 分配"),
+            (ico::FOLDER_OPEN, "文件服务"),
+        ];
+        let next = ws::tabs(ui, r, "services", &tabs, state.tab as usize);
+        if next != state.tab as usize {
+            state.tab = [Tab::Device, Tab::Params, Tab::Allocator, Tab::Files][next];
+            state.feedback = None;
+        }
         let active = m.local.is_some() && self.ready && self.link.is_some();
-        let badge = match m.local {
-            Some(id) if active => format!("本地节点  #{id}"),
+        let mode = match m.local {
+            Some(id) if active => format!("本地节点 #{id}"),
             _ if self.link.is_some() => "匿名监听".into(),
             _ => "离线查看".into(),
         };
-        right(ui, r.right() - 24., r.top() + 27., badge, 14., MUTED);
-        let bounds = rect(
-            r.left() + 24.,
-            r.top() + 72.,
-            r.width() - 48.,
-            r.height() - 138.,
+        right(
+            ui,
+            r.right() - 24.,
+            r.top() + 31.,
+            format!(
+                "{}   {mode}",
+                if active { ico::BROADCAST } else { ico::EYE }
+            ),
+            15.,
+            MUTED,
         );
-        let mut child = ui.new_child(UiBuilder::new().id_salt("node_services").max_rect(bounds));
-        child.set_clip_rect(bounds);
-        child.spacing_mut().item_spacing = vec2(10., 12.);
-        ScrollArea::vertical()
-            .id_salt(("body", state.tab as u8))
-            .auto_shrink([false; 2])
-            .show(&mut child, |ui| {
-                if matches!(state.tab, Tab::Device | Tab::Params) {
-                    ui.horizontal_wrapped(|ui| {
-                        let selected = m
-                            .nodes
-                            .get(&self.selected)
-                            .map_or("选择在线节点".into(), |n| {
-                                format!("#{}   {}", n.id, n.label())
-                            });
-                        ComboBox::from_id_salt("service_node")
-                            .width(267.)
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                for n in m.nodes.values() {
-                                    ui.selectable_value(
-                                        &mut self.selected,
-                                        n.id,
-                                        format!(
-                                            "#{}   {}   ·   {}",
-                                            n.id,
-                                            n.label(),
-                                            n.state(m.now)
-                                        ),
-                                    );
-                                }
-                            });
-                        if let Some(n) = m.nodes.get(&self.selected) {
-                            ui.label(format!(
-                                "{}    ·    {}    ·    {}",
-                                n.state(m.now),
-                                n.mode_name(),
-                                duration(n.uptime)
-                            ));
-                        }
-                    });
-                    let generation = s.generation(self.selected);
-                    let uid = m.nodes.get(&self.selected).map_or("", |n| n.uid.as_str());
-                    if state.target != self.selected
-                        || generation != state.generation
-                        || state.target_uid != uid
-                    {
-                        state.target = self.selected;
-                        state.generation = generation;
-                        state.target_uid = uid.to_owned();
-                        state.key.clear();
-                        state.input.clear();
-                        state.feedback = None;
-                        state.confirm = None;
+        let area = rect(r.left(), r.top() + 63., r.width(), r.height() - 117.);
+        let mut go_messages = false;
+        let mut content = area;
+        if state.tab == Tab::Device {
+            let rail = (area.width() * 0.262).clamp(236., 304.).round();
+            state.rail(
+                ui,
+                rect(area.left(), area.top(), rail, area.height()),
+                m,
+                &mut self.selected,
+            );
+            content.min.x += rail;
+        } else if state.tab == Tab::Params {
+            state.node_header(ui, area, m, &mut self.selected);
+            content.min.y += 62.;
+        }
+
+        if matches!(state.tab, Tab::Device | Tab::Params) {
+            let generation = s.generation(self.selected);
+            let uid = m.nodes.get(&self.selected).map_or("", |n| n.uid.as_str());
+            state.select_target(self.selected, uid, generation);
+        }
+        let ready = active
+            && !s.busy()
+            && !m.fetching()
+            && m.nodes.get(&state.target).is_some_and(|n| n.online(m.now));
+        let node_missing =
+            matches!(state.tab, Tab::Device | Tab::Params) && !m.nodes.contains_key(&state.target);
+        if node_missing {
+            let c = content.center();
+            center(ui, c - vec2(0., 46.), ico::BROADCAST, 34., MUTED);
+            center(ui, c - vec2(0., 6.), "等待节点心跳", 19., INK);
+            center(
+                ui,
+                c + vec2(0., 30.),
+                "收到 NodeStatus 后，节点会出现在列表里。",
+                15.,
+                MUTED,
+            );
+        } else if state.tab == Tab::Device {
+            go_messages = state.device(ui, content, s, m, ready);
+        } else {
+            let inset = if area.width() < 950. { 16. } else { 24. };
+            let bounds = content.shrink2(vec2(inset, 14.));
+            let mut body = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("service_content", state.tab as u8))
+                    .max_rect(bounds),
+            );
+            body.set_clip_rect(bounds);
+            ScrollArea::vertical()
+                .id_salt(("service_scroll", state.tab as u8, self.selected))
+                .auto_shrink([false; 2])
+                .show(&mut body, |ui| {
+                    match state.tab {
+                        Tab::Params => state.parameters(ui, s, m, ready),
+                        Tab::Allocator => state.allocator(ui, s, m, active),
+                        Tab::Files => state.files(ui, s, active),
+                        Tab::Device => {}
                     }
-                    if !m.nodes.contains_key(&state.target) {
-                        explain(ui, "尚未收到节点心跳。");
-                        return;
-                    }
-                    let ready = active
-                        && !s.busy()
-                        && !m.fetching()
-                        && m.nodes[&state.target].online(m.now);
-                    if !active {
-                        explain(
-                            ui,
-                            "连接设备并在连接设置中应用本地节点 ID 后可发起远端操作。",
-                        );
-                    }
-                    if state.tab == Tab::Device {
-                        state.device(ui, s, m, ready)
-                    } else {
-                        state.parameters(ui, s, m, ready)
-                    }
-                } else if state.tab == Tab::Allocator {
-                    state.allocator(ui, s, m, active)
-                } else {
-                    state.files(ui, s, active);
-                }
-            });
-        let y = r.bottom() - 54.;
-        line(ui, r.left(), y, r.right(), y, BORDER);
-        let mut footer = ui.new_child(UiBuilder::new().max_rect(rect(
-            r.left() + 22.,
-            y + 8.,
-            r.width() - 44.,
-            40.,
-        )));
-        footer.horizontal_centered(|ui| {
+                    ui.add_space(6.);
+                });
+        }
+
+        let footer = rect(r.left(), r.bottom() - 54., r.width(), 54.);
+        fill(ui, footer, 0, ws::SUBTLE);
+        line(ui, r.left(), footer.top(), r.right(), footer.top(), BORDER);
+        let mut foot = ui.new_child(
+            UiBuilder::new()
+                .id_salt("service_status")
+                .max_rect(footer.shrink2(vec2(20., 6.))),
+        );
+        foot.horizontal_centered(|ui| {
             if s.busy() && action_button(ui, "取消队列", true, false).clicked() {
                 s.cancel();
             }
             if s.total > 0 {
-                ui.label(format!("已复读  {} / {}", s.verified, s.total));
+                ui.add(
+                    ProgressBar::new(s.verified as f32 / s.total as f32)
+                        .desired_width(125.)
+                        .desired_height(10.)
+                        .fill(INK),
+                );
+                ui.label(format!("已复读 {} / {}", s.verified, s.total));
             }
-            if !s.busy()
+            let (bad, msg) = if !s.busy()
                 && let Some((bad, msg)) = &state.feedback
             {
-                ui.add(
-                    Label::new(RichText::new(msg).color(if *bad { RED } else { TEXT })).truncate(),
-                )
-                .on_hover_text(msg);
+                (*bad, msg.as_str())
             } else if !s.status.is_empty() {
-                ui.add(
-                    Label::new(RichText::new(&s.status).color(if s.error { RED } else { TEXT }))
-                        .truncate(),
+                (s.error, s.status.as_str())
+            } else if !active {
+                (
+                    false,
+                    if self.link.is_some() {
+                        "在连接设置中应用本地 ID 后可执行远程操作。"
+                    } else {
+                        "当前仅查看数据。连接设备并设置本地 ID 后可执行远程操作。"
+                    },
                 )
-                .on_hover_text(&s.status);
             } else {
-                explain(ui, "读取操作无需确认。所有写入、重启和升级请求均需确认。");
-            }
+                (false, "写入、重启和升级前会再次确认目标节点。")
+            };
+            let color = if bad { RED } else { MUTED };
+            ui.label(
+                RichText::new(if bad { ico::WARNING_CIRCLE } else { ico::INFO })
+                    .size(18.)
+                    .color(color),
+            );
+            ui.add(Label::new(RichText::new(msg).size(14.).color(color)).truncate())
+                .on_hover_text(msg);
         });
         state.confirmation(ui.ctx(), s, m, active);
+        if go_messages {
+            self.navigate(1);
+            self.node_filter = Some(self.selected);
+        }
     }
 }
 
 impl ServiceUi {
+    /// 已确认身份的节点可在本次会话内暂存草稿。重启、UID 变化与断开时不可沿用。
+    fn select_target(&mut self, id: u8, uid: &str, generation: u64) {
+        if self.target == id && self.generation == generation && self.target_uid == uid {
+            return;
+        }
+        if self.target != id
+            && self.tasks.dirty()
+            && self.target_uid.len() == 32
+            && self.target_uid.chars().any(|ch| ch != '0')
+        {
+            self.saved.insert(
+                self.target,
+                (
+                    self.target_uid.clone(),
+                    self.generation,
+                    std::mem::take(&mut self.tasks),
+                ),
+            );
+        }
+        self.tasks = self
+            .saved
+            .remove(&id)
+            .filter(|(u, g, _)| u == uid && *g == generation)
+            .map(|(_, _, tasks)| tasks)
+            .unwrap_or_default();
+        self.target = id;
+        self.target_uid = uid.to_owned();
+        self.generation = generation;
+        self.input.clear();
+        self.query.clear();
+        self.key.clear();
+        self.confirm = None;
+        self.feedback = None;
+        self.certificate = false;
+    }
+    /// 常驻节点列表。只过滤列表，不偷偷更换正在核对的目标。
+    fn rail(&mut self, ui: &mut Ui, r: Rect, m: &Monitor, selection: &mut u8) {
+        let x = r.left();
+        let y = r.top();
+        let w = r.width();
+        line(ui, r.right(), y, r.right(), r.bottom(), BORDER);
+        let count = m
+            .nodes
+            .values()
+            .filter(|n| n.health > 0 || !n.online(m.now))
+            .count();
+        strong(ui, x + 17., y + 27., "总线节点", 17., INK);
+        text(ui, x + 96., y + 28., m.nodes.len(), 15., MUTED);
+        let flag = rect(r.right() - 98., y + 11., 83., 32.);
+        let toggle = hit(ui, flag, "abnormal").on_hover_text("只看告警与离线节点");
+        if toggle.clicked() {
+            self.only_alert = !self.only_alert;
+        }
+        if self.only_alert || toggle.hovered() {
+            fill(ui, flag, 16, if self.only_alert { INK } else { LIGHT });
+        }
+        let fg = if self.only_alert {
+            WHITE
+        } else if count > 0 {
+            ORANGE
+        } else {
+            MUTED
+        };
+        center(
+            ui,
+            flag.center(),
+            format!("{} 异常 {count}", ico::WARNING),
+            14.,
+            fg,
+        );
+        let search_rect = rect(x + 14., y + 52., w - 28., 37.);
+        let input = ui.make_persistent_id("target-query");
+        if ui
+            .ctx()
+            .input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F))
+        {
+            ui.memory_mut(|m| m.request_focus(input));
+        }
+        fill(ui, search_rect, 20, LIGHT);
+        center(
+            ui,
+            pos2(x + 33., y + 70.),
+            ico::MAGNIFYING_GLASS,
+            18.,
+            MUTED,
+        );
+        let res = ui.place(
+            search_rect.shrink2(vec2(34., 4.)),
+            TextEdit::singleline(&mut self.node_search)
+                .id(input)
+                .frame(false)
+                .hint_text("名称或 ID")
+                .font(FontId::proportional(15.)),
+        );
+        if res.has_focus() {
+            outline(ui, search_rect, 20, TEXT);
+        }
+        if !self.node_search.is_empty()
+            && ws::icon_button(
+                ui,
+                rect(search_rect.right() - 34., search_rect.top() + 2., 32., 32.),
+                "clear-target",
+                ico::X,
+                "清除筛选",
+            )
+            .clicked()
+        {
+            self.node_search.clear();
+        }
+        let q = self
+            .node_search
+            .trim()
+            .trim_start_matches('#')
+            .to_lowercase();
+        let nodes: Vec<_> = m
+            .nodes
+            .values()
+            .filter(|n| {
+                (!self.only_alert || n.health != 0 || !n.online(m.now))
+                    && (q.is_empty()
+                        || n.id.to_string().contains(&q)
+                        || n.label().to_lowercase().contains(&q))
+            })
+            .collect();
+        if res.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && let Some(n) = nodes
+                .iter()
+                .find(|n| n.id.to_string() == q)
+                .or(nodes.first())
+        {
+            *selection = n.id;
+        }
+        let body = rect(x + 7., y + 100., w - 14., r.height() - 104.);
+        if nodes.is_empty() {
+            center(
+                ui,
+                body.center() - vec2(0., 19.),
+                if m.nodes.is_empty() {
+                    "暂无节点"
+                } else {
+                    "没有匹配的节点"
+                },
+                15.,
+                MUTED,
+            );
+            if !m.nodes.is_empty()
+                && button(
+                    ui,
+                    Rect::from_center_size(body.center() + vec2(0., 25.), vec2(118., 36.)),
+                    ico::ARROW_COUNTER_CLOCKWISE,
+                    "显示全部",
+                    false,
+                )
+                .clicked()
+            {
+                self.node_search.clear();
+                self.only_alert = false;
+            }
+        }
+        let rh = (body.height() / 6.).clamp(61., 74.);
+        views::table(ui, body, "device_list", nodes.len(), rh, |ui, b, i| {
+            let n = nodes[i];
+            let row = b.shrink2(vec2(3., 3.));
+            let cy = row.center().y;
+            let response = hit(ui, row, ("target", n.id));
+            if response.clicked() {
+                *selection = n.id;
+            }
+            let chosen = n.id == *selection;
+            let normal = n.health == 0 && n.online(m.now);
+            let state = if normal {
+                MUTED
+            } else if n.health == 1 && n.online(m.now) {
+                ORANGE
+            } else {
+                RED
+            };
+            if chosen || response.hovered() {
+                fill(ui, row, 11, if chosen { HOVER } else { ws::SUBTLE });
+            }
+            let p = pos2(row.left() + 28., cy);
+            dot(
+                ui,
+                p,
+                19.,
+                if chosen { INK } else { Color32::from_gray(244) },
+            );
+            ui.painter().text(
+                p,
+                Align2::CENTER_CENTER,
+                n.id,
+                ws::bold(if n.id >= 100 { 14. } else { 16. }),
+                if chosen { WHITE } else { TEXT },
+            );
+            let left = row.left() + 57.;
+            ws::text_line(
+                ui,
+                rect(left, cy - 24., row.right() - left - 10., 25.),
+                n.label(),
+                if chosen {
+                    ws::bold(15.)
+                } else {
+                    FontId::proportional(15.5)
+                },
+                INK,
+            );
+            center(
+                ui,
+                pos2(left + 7., cy + 12.),
+                if normal {
+                    ico::CHECK_CIRCLE
+                } else {
+                    ico::WARNING
+                },
+                15.,
+                state,
+            );
+            text(ui, left + 20., cy + 12., n.state(m.now), 14., state);
+            if chosen {
+                center(
+                    ui,
+                    pos2(row.right() - 17., cy + 12.),
+                    ico::CARET_RIGHT,
+                    15.,
+                    INK,
+                );
+            }
+            response.on_hover_text(format!("#{}   {}   ·   {}", n.id, n.label(), n.mode_name()));
+        });
+    }
+
+    fn node_header(&mut self, ui: &mut Ui, r: Rect, m: &Monitor, selection: &mut u8) {
+        let bar = rect(r.left(), r.top(), r.width(), 62.);
+        let mut top = ui.new_child(
+            UiBuilder::new()
+                .id_salt("param_picker")
+                .max_rect(bar.shrink2(vec2(20., 7.))),
+        );
+        top.horizontal_centered(|ui| {
+            ws::caption(ui, "当前节点");
+            let label = m.nodes.get(selection).map_or_else(
+                || "选择节点".into(),
+                |n| format!("#{}   {}", n.id, n.label()),
+            );
+            ComboBox::from_id_salt("target_pick")
+                .width(286.)
+                .truncate()
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for n in m.nodes.values() {
+                        ui.selectable_value(
+                            selection,
+                            n.id,
+                            format!("#{}   {}    ·    {}", n.id, n.label(), n.state(m.now)),
+                        );
+                    }
+                });
+            if let Some(n) = m.nodes.get(selection) {
+                ws::tag(ui, n.state(m.now), status_color(n, m.now));
+                ui.label(format!("{} 项参数", n.params.len()));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action_button(ui, "返回节点属性", true, false).clicked() {
+                    self.tab = Tab::Device;
+                }
+            });
+        });
+        line(
+            ui,
+            bar.left(),
+            bar.bottom(),
+            bar.right(),
+            bar.bottom(),
+            BORDER,
+        );
+    }
     fn info(&mut self, msg: impl Into<String>) {
         self.feedback = Some((false, msg.into()));
     }
@@ -319,7 +554,8 @@ impl ServiceUi {
         let modal = Modal::new(Id::new("confirm_node_service"))
             .frame(Frame::new().fill(WHITE).corner_radius(15).inner_margin(22))
             .show(ctx, |ui| {
-                ui.set_width(490.);
+                ws::apply(ui);
+                ui.set_width(520.);
                 ui.spacing_mut().item_spacing = vec2(10., 12.);
                 heading(ui, plan.title);
                 ui.strong(format!(
@@ -370,575 +606,442 @@ impl ServiceUi {
         }
     }
 
-    fn device(&mut self, ui: &mut Ui, s: &mut Services, m: &mut Monitor, ready: bool) {
+    fn device(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        s: &mut Services,
+        m: &mut Monitor,
+        ready: bool,
+    ) -> bool {
         let n = &m.nodes[&self.target];
-        let mut read = None;
-        ui.horizontal_wrapped(|ui| {
-            if action_button(ui, "刷新信息", ready, false).clicked() {
-                read = Some(Action::Info);
-            }
-            if action_button(ui, "传输统计", ready, false).clicked() {
-                read = Some(Action::Stats);
-            }
-            if action_button(ui, "重启节点", ready, false).clicked() {
-                self.propose(
-                    n,
-                    "重启远端节点",
-                    "远端节点会中断当前工作，请先停止依赖该节点的操作。",
-                    Action::Restart,
-                )
-            }
-            if action_button(ui, "更新固件", ready && s.files.delivery.is_none(), true).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("固件", &["bin", "apj", "px4", "amj", "hex"])
-                    .add_filter("全部文件", &["*"])
-                    .pick_file()
-            {
-                match Delivery::open(n.id, &path) {
-                    Ok(d) => self.propose(
-                        n,
-                        "请求固件升级",
-                        "确认后向该节点提供只读镜像并请求升级。文件传输进度见「文件服务」。",
-                        Action::Upgrade(d),
-                    ),
-                    Err(e) => self.fail(e),
-                }
-            }
-        });
-        ui.separator();
-        let details = s.details.get(&n.id).filter(|d| d.uid == n.uid);
-        let commit = details
-            .and_then(|d| d.commit)
-            .map(|n| format!("{n:08X}"))
-            .unwrap_or_default();
-        let crc = details
-            .and_then(|d| d.crc)
-            .map(|n| format!("0x{n:016X}"))
-            .unwrap_or_default();
-        let cert = details.map_or("", |d| d.certificate.as_str());
-        let wide = ui.available_width() >= 910.;
-        let describe = |ui: &mut Ui| {
-            heading(ui, "节点身份");
-            Grid::new("node_identity")
-                .num_columns(2)
-                .min_col_width(98.)
-                .spacing(vec2(18., 12.))
-                .show(ui, |ui| {
-                    field(ui, "节点名称", n.label());
-                    field(ui, "硬件版本", &n.hardware);
-                    field(ui, "软件版本", &n.software);
-                    field(ui, "VCS 提交", commit);
-                    field(ui, "镜像 CRC64", crc);
-                    field(ui, "硬件 UID", &n.uid);
-                    field(
-                        ui,
-                        "厂商状态码",
-                        format!(
-                            "{}    0x{:04X}    0b{:08b}_{:08b}",
-                            n.vendor,
-                            n.vendor,
-                            n.vendor >> 8,
-                            n.vendor & 255
-                        ),
-                    );
-                });
-            if cert.is_empty() {
-                explain(ui, "设备未提供认证证书");
+        let compact = r.width() < 750.;
+        let pad = if compact { 16. } else { 24. };
+        let x = r.left() + pad;
+        let y = r.top();
+        let end = r.right() - pad;
+        let w = end - x;
+        let mut action = None;
+        let title_h = if r.height() < 560. { 74. } else { 89. };
+        let cy = y + title_h * 0.5;
+        let actions = if compact { 214. } else { 260. };
+        let name = rect(x, cy - 32., w - actions, 34.);
+        ws::text_line(
+            ui,
+            name,
+            n.label(),
+            ws::bold(if compact { 20. } else { 23. }),
+            INK,
+        );
+        ui.interact(name, ui.id().with("copy_node_name"), Sense::hover())
+            .on_hover_text(n.label());
+        mono(ui, x, cy + 16., format!("#{}", n.id), 16., MUTED);
+        let color = status_color(n, m.now);
+        center(
+            ui,
+            pos2(x + 58., cy + 16.),
+            if n.health == 0 && n.online(m.now) {
+                ico::CHECK_CIRCLE
             } else {
-                ui.collapsing("认证证书", |ui| {
-                    ui.monospace(cert);
-                });
+                ico::WARNING_CIRCLE
+            },
+            17.,
+            color,
+        );
+        text(ui, x + 72., cy + 16., n.state(m.now), 15., color);
+        dot(ui, pos2(x + 119., cy + 16.), 1.8, MUTED);
+        text(ui, x + 132., cy + 16., n.mode_name(), 15., MUTED);
+        let pw = if compact { 108. } else { 127. };
+        let msg = button(
+            ui,
+            rect(end - actions + 8., cy - 19., actions - pw - 18., 38.),
+            ico::WAVEFORM,
+            if compact { "报文" } else { "查看报文" },
+            false,
+        )
+        .on_hover_text("查看该节点的收发报文")
+        .clicked();
+        if button(
+            ui,
+            rect(end - pw, cy - 19., pw, 38.),
+            ico::SLIDERS_HORIZONTAL,
+            if compact { "参数" } else { "配置参数" },
+            true,
+        )
+        .clicked()
+        {
+            self.tab = Tab::Params;
+            self.feedback = None;
+        }
+        let th = if compact { 84. } else { 94. };
+        let strip = rect(x, y + title_h, w, th);
+        fill(ui, strip, 12, LIGHT);
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "—".into()
+            } else {
+                s.to_string()
             }
         };
-        let stats = |ui: &mut Ui| {
-            heading(ui, "远端传输统计");
-            if let Some(st) = s.stats.get(&n.id) {
-                explain(ui, format!("于 {:.2} s 前收到", (m.now - st.time).max(0.)));
-                Grid::new("transport_stats")
-                    .num_columns(4)
-                    .min_col_width(62.)
-                    .striped(true)
-                    .spacing(vec2(14., 12.))
-                    .show(ui, |ui| {
-                        for label in ["项目", "发送", "接收", "错误"] {
-                            ui.strong(label);
-                        }
-                        ui.end_row();
-                        for (i, counters) in std::iter::once(&st.total).chain(&st.buses).enumerate()
-                        {
-                            ui.label(if i == 0 {
-                                "传输".to_string()
-                            } else {
-                                format!("CAN {i} 帧")
-                            });
-                            for value in [counters.tx, counters.rx, counters.errors] {
-                                ui.monospace(value.to_string());
-                            }
-                            ui.end_row();
-                        }
-                    });
-            } else {
-                explain(ui, "点击「传输统计」读取总传输量和各 CAN 接口的帧统计。");
-            }
-            if let Some(d) = &s.files.delivery {
-                ui.separator();
-                explain(
+        let ms = (m.now - n.last).max(0.);
+        let recent = if ms < 1. {
+            format!("{} ms", (ms * 1000.).round() as u64)
+        } else {
+            format!("{ms:.1} s")
+        };
+        for (i, (name, val)) in [
+            ("运行时间", duration(n.uptime)),
+            ("距上次心跳", recent),
+            ("软件版本", dash(&n.software)),
+            ("硬件版本", dash(&n.hardware)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let left = x + i as f32 * w / 4.;
+            if i > 0 {
+                line(
                     ui,
-                    format!("#{} 固件服务进行中，已读取 {} 次", d.target, d.reads),
+                    left,
+                    strip.top() + 19.,
+                    left,
+                    strip.bottom() - 19.,
+                    BORDER,
                 );
             }
-        };
-        if wide {
-            ui.columns(2, |c| {
-                describe(&mut c[0]);
-                stats(&mut c[1]);
-            });
-        } else {
-            describe(ui);
-            ui.separator();
-            stats(ui);
-        }
-        if let Some(a) = read {
-            self.send(s, m, a)
-        }
-    }
-}
-
-impl ServiceUi {
-    fn parameters(&mut self, ui: &mut Ui, s: &mut Services, m: &mut Monitor, ready: bool) {
-        let mut reload = false;
-        let mut reread = false;
-        let n = &m.nodes[&self.target];
-        if let Some((id, key, value)) = s.last_read.take()
-            && id == n.id
-            && key == self.key
-        {
-            self.input = value.to_string();
-        }
-        ui.horizontal_wrapped(|ui| {
-            reload = action_button(
+            let off = if compact { 11. } else { 17. };
+            text(ui, left + off, strip.center().y - 16., name, 14., MUTED);
+            ws::text_line(
                 ui,
-                if m.fetching() {
-                    "读取中…"
-                } else {
-                    "读取全部"
-                },
-                ready,
-                true,
-            )
-            .clicked();
-            if action_button(ui, "导出 .parm", !n.params.is_empty(), false).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(format!("node-{}.parm", n.id))
-                    .add_filter("参数文件", &["parm"])
-                    .save_file()
-            {
-                match params::export(n)
-                    .and_then(|txt| std::fs::write(&path, txt).map_err(|e| e.to_string()))
-                {
-                    Ok(()) => self.info(format!("已导出 {}", path.display())),
-                    Err(e) => self.fail(e),
-                }
-            }
-            if action_button(
-                ui,
-                "导入 .parm",
-                !n.params.is_empty() && !s.busy() && !m.fetching(),
-                false,
-            )
-            .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("参数文件", &["parm", "param", "txt"])
-                    .pick_file()
-            {
-                let parsed = std::fs::metadata(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|meta| {
-                        if meta.len() > 8 * 1024 * 1024 {
-                            return Err("参数文件超过 8 MiB".into());
-                        }
-                        let txt = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                        params::import(n, &txt)
-                    });
-                match parsed {
-                    Ok(plan) => {
-                        let msg = format!(
-                            "{} 项变更，{} 项相同，{} 项未知参数将跳过。",
-                            plan.changes.len(),
-                            plan.unchanged,
-                            plan.ignored.len()
-                        );
-                        if plan.changes.is_empty() {
-                            self.info(msg);
-                        } else {
-                            self.propose(n, "导入参数", msg, Action::Write(plan.changes));
-                        }
-                    }
-                    Err(e) => self.fail(e),
-                }
-            }
-            if action_button(ui, "持久化保存", ready, false).clicked() {
-                self.propose(
-                    n,
-                    "保存全部配置",
-                    "设备将把当前全部配置写入非易失性存储。",
-                    Action::Save,
-                )
-            }
-            if action_button(ui, "擦除配置", ready, false).clicked() {
-                self.propose(
-                    n,
-                    "擦除全部配置",
-                    "会清空该节点的非易失性配置，请先导出备份。设备可能需要重新启动。",
-                    Action::Erase,
-                )
-            }
-        });
-        ui.separator();
-        if n.params.is_empty() {
-            explain(
-                ui,
-                if m.fetching() {
-                    "正在按索引读取参数…"
-                } else {
-                    "暂无参数。连接后读取全部参数，或在回放中选择包含参数响应的节点。"
-                },
+                rect(left + off, strip.center().y - 2., w / 4. - off - 4., 36.),
+                val,
+                ws::bold(if compact { 19. } else { 23. }),
+                if i == 1 && !n.online(m.now) { RED } else { INK },
             );
-        } else {
-            if !n.params.contains_key(&self.key)
-                && let Some((name, p)) = n.params.first_key_value()
-            {
-                self.key = name.clone();
-                self.input = p.value.to_string();
+        }
+        let middle = strip.bottom() + if r.height() < 560. { 5. } else { 13. };
+        for (i, label) in ["身份信息", "传输统计"].iter().enumerate() {
+            let b = rect(x + i as f32 * 110., middle, 94., 51.);
+            let res = hit(ui, b, ("identity", i));
+            if res.clicked() {
+                self.stats_view = i == 1;
             }
-            let height = (ui.available_height() - 52.).max(160.);
-            ui.columns(2, |cols| {
-                let left = &mut cols[0];
-                left.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .hint_text("搜索参数")
-                            .desired_width((ui.available_width() - 90.).max(80.)),
-                    );
-                    ui.label(format!("{} 项", n.params.len()));
-                });
-                let q = self.query.trim().to_lowercase();
-                let mut filtered: Vec<_> = n
-                    .params
-                    .iter()
-                    .filter(|(k, _)| k.to_lowercase().contains(&q))
-                    .collect();
-                filtered.sort_by_cached_key(|(k, _)| s.param_index(n.id, k).unwrap_or(u16::MAX));
-                ScrollArea::vertical()
-                    .id_salt("param_picker")
-                    .max_height(height)
-                    .show_rows(left, 32., filtered.len(), |ui, range| {
-                        for i in range {
-                            let (key, p) = filtered[i];
-                            let (rr, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width() - 10., 32.),
-                                Sense::click(),
-                            );
-                            if response.clicked() {
-                                self.key = key.clone();
-                                self.input = p.value.to_string();
-                            }
-                            if response.hovered() || *key == self.key {
-                                fill(ui, rr, 6, if *key == self.key { HOVER } else { LIGHT });
-                            }
-                            let split = rr.width() * 0.65;
-                            clip(
+            let active = (i == 1) == self.stats_view;
+            if res.hovered() {
+                fill(ui, b.shrink2(vec2(0., 8.)), 16, LIGHT);
+            }
+            if active {
+                strong(ui, b.left() + 4., b.center().y, label, 18., INK);
+                fill(ui, rect(b.left() + 4., b.bottom() - 3., 72., 3.), 2, INK);
+            } else {
+                text(ui, b.left() + 4., b.center().y, label, 16., MUTED);
+            }
+        }
+        let refresh = if self.stats_view {
+            "读取统计"
+        } else {
+            "刷新信息"
+        };
+        let mut controls = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect(end - 122., middle, w.min(122.), 50.))
+                .id_salt("info_action"),
+        );
+        controls.horizontal_centered(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action_button(
+                    ui,
+                    &format!("{}  {}", ico::ARROWS_CLOCKWISE, refresh),
+                    ready,
+                    false,
+                )
+                .on_disabled_hover_text("请先连接目标设备并应用本地 ID，等待其他请求结束")
+                .clicked()
+                {
+                    action = Some(if self.stats_view {
+                        Action::Stats
+                    } else {
+                        Action::Info
+                    });
+                }
+            });
+        });
+        line(ui, x, middle + 51., end, middle + 51., BORDER);
+
+        let foot = rect(x, r.bottom() - 68., w, 68.);
+        let viewport = rect(x, middle + 55., w, foot.top() - middle - 60.);
+        let mut body = ui.new_child(
+            UiBuilder::new()
+                .id_salt("device_details")
+                .max_rect(viewport),
+        );
+        body.set_clip_rect(viewport);
+        let mut copied = false;
+        ScrollArea::vertical()
+            .id_salt((self.stats_view, n.id))
+            .auto_shrink([false; 2])
+            .show(&mut body, |ui| {
+                if self.stats_view {
+                    if let Some(st) = s.stats.get(&n.id) {
+                        ws::caption(ui, format!("更新于 {:.1} 秒前", (m.now - st.time).max(0.)));
+                        let mut rows = std::iter::once(&st.total).chain(&st.buses).enumerate();
+                        let cols = [0.025, 0.32, 0.565, 0.80];
+                        let (head, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
+                        fill(ui, head, 7, LIGHT);
+                        for (i, k) in ["统计对象", "发送", "接收", "错误"].iter().enumerate()
+                        {
+                            text(
                                 ui,
-                                rect(rr.left() + 10., rr.top(), split - 12., rr.height()),
-                                key,
-                                14.,
-                                INK,
-                            );
-                            clip(
-                                ui,
-                                rect(
-                                    rr.left() + split,
-                                    rr.top(),
-                                    rr.width() - split - 8.,
-                                    rr.height(),
-                                ),
-                                p.value.to_string(),
+                                head.left() + head.width() * cols[i],
+                                head.center().y,
+                                k,
                                 14.,
                                 MUTED,
                             );
-                            response.on_hover_text(format!("{key} = {}", p.value));
                         }
-                    });
-                let right = &mut cols[1];
-                if let Some(p) = n.params.get(&self.key) {
-                    heading(right, &self.key);
-                    Grid::new("selected_param")
-                        .num_columns(2)
-                        .min_col_width(72.)
-                        .spacing(vec2(10., 10.))
-                        .show(right, |ui| {
-                            if let Some(index) = s.param_index(n.id, &self.key) {
-                                field(ui, "设备索引", index.to_string());
+                        for (i, c) in &mut rows {
+                            let (row, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 38.),
+                                Sense::hover(),
+                            );
+                            let cy = row.center().y;
+                            text(
+                                ui,
+                                row.left() + row.width() * cols[0],
+                                cy,
+                                if i == 0 {
+                                    "总传输数".into()
+                                } else {
+                                    format!("CAN {i} 帧")
+                                },
+                                16.,
+                                TEXT,
+                            );
+                            for (j, v) in [c.tx, c.rx, c.errors].iter().enumerate() {
+                                mono(
+                                    ui,
+                                    row.left() + row.width() * cols[j + 1],
+                                    cy,
+                                    v,
+                                    17.,
+                                    if j == 2 && *v > 0 { RED } else { INK },
+                                );
                             }
-                            field(ui, "数据类型", p.value.kind());
-                            field(ui, "设备值", p.value.to_string());
-                            field(ui, "默认值", p.default.to_string());
-                            if matches!(p.value, Value::Int(_) | Value::Float(_)) {
-                                field(ui, "最小 / 最大", format!("{}   /   {}", p.min, p.max));
-                            }
-                        });
-                    if matches!(p.value, Value::Bool(_)) {
-                        let mut on = self.input == "true";
-                        if right.checkbox(&mut on, "启用").changed() {
-                            self.input = on.to_string();
-                        }
-                    } else if self.key == "STARTUP_TUNE" {
-                        explain(
-                            right,
-                            "AM32 启动提示音参数，支持 RTTTL 文本和原始 hex: 字节。",
-                        );
-                        right.add(
-                            TextEdit::multiline(&mut self.input)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        );
-                    } else {
-                        right.add(
-                            TextEdit::singleline(&mut self.input)
-                                .hint_text("输入新值")
-                                .desired_width(f32::INFINITY),
-                        );
-                    }
-                    let value = params::validate(&self.key, p, &self.input);
-                    if let Err(e) = &value {
-                        error(right, e);
-                    }
-                    right.horizontal_wrapped(|ui| {
-                        reread = action_button(ui, "重新读取", ready, false).clicked();
-                        if action_button(ui, "恢复默认", p.default != Value::Empty, false).clicked()
-                        {
-                            self.input = p.default.to_string();
-                        }
-                        if action_button(
-                            ui,
-                            "写入并复读",
-                            ready && value.as_ref().is_ok_and(|v| v != &p.value),
-                            true,
-                        )
-                        .clicked()
-                            && let Ok(to) = value
-                        {
-                            let c = Change {
-                                name: self.key.clone(),
-                                from: p.value.clone(),
-                                to,
-                            };
-                            self.propose(
-                                n,
-                                "写入节点参数",
-                                "仅修改下列参数，不执行持久化指令。",
-                                Action::Write(vec![c]),
+                            line(
+                                ui,
+                                row.left(),
+                                row.bottom(),
+                                row.right(),
+                                row.bottom(),
+                                BORDER,
                             );
                         }
-                    });
-                    explain(right, "恢复默认仅修改输入框。设备是否即时保存取决于固件。");
-                }
-            });
-        }
-        if reload {
-            self.feedback = None;
-            self.key.clear();
-            self.input.clear();
-            m.fetch_params(self.target);
-        }
-        if reread {
-            self.send(s, m, Action::Read(self.key.clone()));
-        }
-    }
-
-    fn allocator(&mut self, ui: &mut Ui, s: &mut Services, m: &Monitor, active: bool) {
-        heading(ui, "集中式节点 ID 分配");
-        explain(
-            ui,
-            "默认内存数据库。可使用原版 SQLite 分配表。启动前请确保网络上只有一台分配器。",
-        );
-        let running = s.allocator.is_some();
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(
-                !running,
-                TextEdit::singleline(&mut self.database)
-                    .hint_text(":memory:")
-                    .desired_width(315.),
-            );
-            if action_button(ui, "打开分配表", !running, false).clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_file()
-            {
-                self.database = path.display().to_string();
-            }
-            if action_button(ui, "新建分配表", !running, false).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("allocation.sqlite")
-                    .save_file()
-            {
-                self.database = path.display().to_string();
-            }
-            if action_button(ui, "使用内存", !running, false).clicked() {
-                self.database.clear();
-            }
-            if running {
-                if action_button(ui, "停止分配", true, true).clicked() {
-                    s.allocator = None;
-                    self.info("动态 ID 分配已停止");
-                }
-            } else if action_button(ui, "启动分配", active, true).clicked() {
-                match Allocator::start(m, Path::new(self.database.trim())) {
-                    Ok(allocator) => {
-                        s.allocator = Some(allocator);
-                        self.info("动态 ID 分配已启动");
+                    } else {
+                        let center_point = viewport.center();
+                        center(ui, center_point - vec2(0., 27.), ico::CHART_BAR, 27., MUTED);
+                        center(ui, center_point + vec2(0., 4.), "暂无远端统计", 17., INK);
+                        center(
+                            ui,
+                            center_point + vec2(0., 34.),
+                            if ready {
+                                "点击「读取统计」获取各 CAN 接口的收发和错误计数。"
+                            } else {
+                                "连接节点后可读取收发和错误计数。"
+                            },
+                            14.,
+                            MUTED,
+                        );
                     }
-                    Err(e) => self.fail(e),
-                }
-            }
-        });
-        ui.separator();
-        if let Some(allocator) = &s.allocator {
-            explain(ui, &allocator.status);
-            Grid::new("allocation_table")
-                .num_columns(3)
-                .striped(true)
-                .min_col_width(95.)
-                .spacing(vec2(26., 10.))
-                .show(ui, |ui| {
-                    for name in ["节点 ID", "硬件 UID", "本地观测"] {
-                        ui.strong(name);
-                    }
-                    ui.end_row();
-                    for (id, uid) in &allocator.entries {
-                        ui.monospace(format!("#{id}"));
-                        ui.monospace(uid.as_ref().map_or_else(|| "未知".into(), |k| hex(k)));
-                        ui.label(if m.local == Some(*id) {
-                            "本机"
-                        } else if m.nodes.get(id).is_some_and(|n| n.online(m.now)) {
-                            "在线"
-                        } else {
-                            "已保留"
-                        });
-                        ui.end_row();
-                    }
-                });
-        } else {
-            explain(
-                ui,
-                if active {
-                    "分配服务未启动。"
                 } else {
-                    "请先连接设备并设置本地节点 ID。"
-                },
-            );
+                    let d = s.details.get(&n.id).filter(|d| d.uid == n.uid);
+                    let commit = d.and_then(|d| d.commit).map(|v| format!("{v:08X}"));
+                    let crc = d.and_then(|d| d.crc).map(|v| format!("0x{v:016X}"));
+                    let cert = d.map_or("", |d| d.certificate.as_str());
+                    let step = (viewport.height() / 5.).clamp(37., 50.);
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    for (i, (icon, key, value)) in [
+                        (ico::FINGERPRINT, "硬件 UID", n.uid.as_str()),
+                        (ico::GIT_COMMIT, "VCS 提交", commit.as_deref().unwrap_or("")),
+                        (ico::BINARY, "镜像 CRC64", crc.as_deref().unwrap_or("")),
+                        (ico::PULSE, "厂商状态码", ""),
+                        (ico::SHIELD_CHECK, "认证证书", cert),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let (b, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), step), Sense::hover());
+                        let cy = b.center().y;
+                        let left = b.left() + if compact { 143. } else { 175. };
+                        if i > 0 {
+                            line(
+                                ui,
+                                b.left(),
+                                b.top(),
+                                b.right(),
+                                b.top(),
+                                Color32::from_gray(239),
+                            );
+                        }
+                        center(ui, pos2(b.left() + 12., cy), icon, 18., MUTED);
+                        text(ui, b.left() + 32., cy, key, 15., MUTED);
+                        if i == 3 {
+                            let code = match self.base {
+                                1 => format!("0b{:08b}_{:08b}", n.vendor >> 8, n.vendor & 255),
+                                2 => n.vendor.to_string(),
+                                _ => format!("0x{:04X}", n.vendor),
+                            };
+                            mono(ui, left, cy, code, 16., INK);
+                            for (j, label) in ["HEX", "BIN", "DEC"].iter().enumerate() {
+                                let tab =
+                                    rect(b.right() - 151. + 50. * j as f32, cy - 13., 47., 26.);
+                                let h = hit(ui, tab, ("base", j));
+                                if h.clicked() {
+                                    self.base = j;
+                                }
+                                if self.base == j || h.hovered() {
+                                    fill(ui, tab, 6, if self.base == j { HOVER } else { LIGHT });
+                                }
+                                center(
+                                    ui,
+                                    tab.center(),
+                                    label,
+                                    13.,
+                                    if self.base == j { INK } else { MUTED },
+                                );
+                            }
+                        } else if value.is_empty() {
+                            text(ui, left, cy, "未提供", 15., MUTED);
+                        } else {
+                            let val = if i == 4 {
+                                format!("{} 字节   ·   查看证书", value.replace(' ', "").len() / 2)
+                            } else {
+                                value.to_string()
+                            };
+                            let target =
+                                rect(left, b.top() + 2., b.right() - left - 48., b.height() - 4.);
+                            ws::text_line(
+                                ui,
+                                target,
+                                &val,
+                                if i == 4 {
+                                    FontId::proportional(15.)
+                                } else {
+                                    FontId::monospace(17.)
+                                },
+                                INK,
+                            );
+                            let h = hit(ui, target, ("identity-value", i));
+                            if h.clicked() {
+                                if i == 4 {
+                                    self.certificate = true;
+                                } else {
+                                    ui.ctx().copy_text(value.into());
+                                    copied = true;
+                                }
+                            }
+                            h.on_hover_text(if i == 4 {
+                                "展开认证证书".to_string()
+                            } else {
+                                format!("点击复制 {value}")
+                            });
+                            if ws::icon_button(
+                                ui,
+                                rect(b.right() - 37., cy - 16., 32., 32.),
+                                ("copy-detail", i),
+                                ico::COPY,
+                                "复制到剪贴板",
+                            )
+                            .clicked()
+                            {
+                                ui.ctx().copy_text(value.into());
+                                copied = true;
+                            }
+                        }
+                    }
+                    if self.certificate {
+                        Window::new("认证证书")
+                            .open(&mut self.certificate)
+                            .default_width(480.)
+                            .show(ui.ctx(), |ui| {
+                                ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                                    ui.add(
+                                        Label::new(RichText::new(cert).monospace())
+                                            .wrap()
+                                            .selectable(true),
+                                    );
+                                });
+                                if ui.button("复制证书").clicked() {
+                                    ui.ctx().copy_text(cert.into());
+                                }
+                            });
+                    }
+                }
+            });
+        if copied {
+            self.info("已复制到剪贴板");
         }
-    }
-
-    fn files(&mut self, ui: &mut Ui, s: &mut Services, active: bool) {
-        heading(ui, "只读文件服务");
-        explain(
-            ui,
-            "可按文件名或短路径访问共享文件。添加目录将允许总线节点读取其下的普通文件。",
-        );
-        ui.horizontal_wrapped(|ui| {
-            let mut path = None;
-            if action_button(ui, "添加文件", true, false).clicked() {
-                path = rfd::FileDialog::new().pick_file();
+        line(ui, x, foot.top(), end, foot.top(), BORDER);
+        let mut actions_ui = ui.new_child(UiBuilder::new().max_rect(foot).id_salt("maintenance"));
+        let mut restart = false;
+        let mut upgrade = false;
+        actions_ui.horizontal_centered(|ui| {
+            ui.label(RichText::new("设备维护").font(ws::bold(16.)).color(INK));
+            if let Some(d) = s.files.delivery.as_ref() {
+                ws::caption(ui, format!("#{} 供应中 · {} 次读取", d.target, d.reads));
             }
-            if action_button(ui, "添加目录", true, false).clicked() {
-                path = rfd::FileDialog::new().pick_folder();
-            }
-            if let Some(path) = path {
-                match s.files.add(&path) {
-                    Ok(()) => self.info("已添加共享路径"),
-                    Err(e) => self.fail(e),
-                }
-            }
-            if s.files.running {
-                if action_button(ui, "停止共享", true, true).clicked() {
-                    s.files.stop();
-                    self.info("共享已关闭，升级镜像独立供应");
-                }
-            } else if action_button(ui, "启动共享", active && !s.files.paths.is_empty(), true)
-                .clicked()
-            {
-                s.files.running = true;
-                self.info("已开放选定的只读共享路径");
-            }
-            ui.label(if s.files.running {
-                "共享中"
-            } else {
-                "未启动"
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                upgrade = action_button(
+                    ui,
+                    &format!("{}  更新固件", ico::CLOUD_ARROW_UP),
+                    ready && s.files.delivery.is_none(),
+                    false,
+                )
+                .on_disabled_hover_text("需要主动连接，且没有其他固件供应任务")
+                .clicked();
+                restart = action_button(ui, &format!("{}  重启节点", ico::POWER), ready, false)
+                    .on_disabled_hover_text("需要连接在线设备并设置本地 ID")
+                    .clicked();
             });
         });
-        if !active {
-            explain(ui, "连接设备并设置本地节点 ID 后才可启动共享。");
-        }
-        if !s.files.paths.is_empty() {
-            let mut remove = None;
-            let max = (ui.available_width() - 320.).max(150.);
-            Grid::new("shared_files")
-                .striped(true)
-                .num_columns(4)
-                .min_col_width(70.)
-                .spacing(vec2(18., 12.))
-                .show(ui, |ui| {
-                    for name in ["本机路径", "短路径", "命中次数", "操作"] {
-                        ui.strong(name);
-                    }
-                    ui.end_row();
-                    for (i, item) in s.files.paths.iter().enumerate() {
-                        ui.add_sized(
-                            [max, 28.],
-                            Label::new(item.path.display().to_string())
-                                .truncate()
-                                .halign(Align::Min),
-                        )
-                        .on_hover_text(item.path.display().to_string());
-                        ui.monospace(item.key.as_deref().unwrap_or("目录"));
-                        ui.label(item.hits.to_string());
-                        if ui.button("移除").clicked() {
-                            remove = Some(i);
-                        }
-                        ui.end_row();
-                    }
-                });
-            if let Some(i) = remove {
-                s.files.remove(i);
-            }
-        }
-        ui.separator();
-        heading(ui, "固件供应");
-        if let Some(d) = &s.files.delivery {
-            ui.label(format!(
-                "目标节点 #{}    ·    {}    ·    {}",
-                d.target, d.name, d.key
-            ));
-            ui.add(
-                ProgressBar::new(d.furthest as f32 / d.size() as f32)
-                    .fill(INK)
-                    .text(format!("读取偏移 {} / {} 字节", d.furthest, d.size())),
+        if restart {
+            self.propose(
+                n,
+                "重启远端节点",
+                "远端节点会中断当前工作，请先停止依赖该节点的操作。",
+                Action::Restart,
             );
-            explain(
-                ui,
-                format!(
-                    "读取 {} 次。连续 30 秒无读取后自动关闭。最高读取偏移不代表烧录成功，请核对重启后的版本。",
-                    d.reads
+        }
+        if upgrade
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("固件", &["bin", "apj", "px4", "amj", "hex"])
+                .add_filter("全部文件", &["*"])
+                .pick_file()
+        {
+            match Delivery::open(n.id, &path) {
+                Ok(d) => self.propose(
+                    n,
+                    "请求固件升级",
+                    "确认后向该节点提供只读镜像并请求升级。进度见「文件服务」。",
+                    Action::Upgrade(d),
                 ),
-            );
-            if action_button(ui, "结束固件供应", true, false).clicked() {
-                s.end_delivery();
-                self.info("已关闭固件供应。");
+                Err(e) => self.fail(e),
             }
-        } else {
-            explain(ui, "在「节点属性」选择更新固件，可仅向指定节点提供镜像。");
         }
+        if let Some(a) = action {
+            self.send(s, m, a);
+        }
+        msg
     }
 }
+impl ServiceUi {
+    #[cfg(feature = "preview")]
+    pub(super) fn set_preview(&mut self, v: usize) {
+        self.tab = [Tab::Device, Tab::Params, Tab::Allocator, Tab::Files][v.min(3)];
+    }
+}
+mod tasks;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,6 @@
 //! 专用设备工作区。面板选择只更改显示；控制输出必须单独确认。
 mod controls;
+mod hobby;
 mod telemetry;
 mod tools;
 use super::*;
@@ -19,12 +20,17 @@ const TABS: [&str; 8] = [
 #[derive(Default)]
 pub(super) struct PanelUi {
     tab: usize,
+    telemetry: telemetry::TelemetryUi,
+    selected_output: usize,
+    feedback_only: bool,
+    drive_settings: bool,
+    feedback_table: bool,
     confirm: Option<Output>,
     radio_channels: usize,
     rc_note: String,
     serial: tools::SerialUi,
     remote: tools::RemoteUi,
-    hobby: controls::HobbyUi,
+    hobby: hobby::HobbyUi,
 }
 
 impl App {
@@ -52,58 +58,41 @@ impl App {
                 self.panels.leave(&mut self.monitor);
                 self.panel_ui.cancel_pending();
                 self.panel_ui.tab = chosen;
+                self.panel_ui.feedback_only = false;
+                self.panel_ui.drive_settings = false;
+                self.panel_ui.feedback_table = false;
+                self.panel_ui.selected_output = 0;
             }
         }
     }
     pub(super) fn panels_page(&mut self, ui: &mut Ui, r: Rect) {
-        let mut chosen = self.panel_ui.tab;
-        let pad = 16.;
-        let width = (r.width() - pad * 2.) / TABS.len() as f32;
-        line(
-            ui,
-            r.left(),
-            r.top() + 51.,
-            r.right(),
-            r.top() + 51.,
-            BORDER,
-        );
-        for (i, label) in TABS.iter().enumerate() {
-            let tab = rect(r.left() + pad + i as f32 * width, r.top(), width, 51.);
-            let res =
-                hit(ui, tab, ("equipment", i)).on_hover_text(format!("Ctrl + Shift + {}", i + 1));
-            if res.clicked() {
-                chosen = i
-            }
-            if res.hovered() {
-                fill(ui, tab.shrink2(vec2(3., 6.)), 20, LIGHT);
-            }
-            let active = chosen == i;
-            if active {
-                fill(
-                    ui,
-                    rect(tab.center().x - 19., tab.bottom() - 3., 38., 3.),
-                    2,
-                    INK,
-                );
-            }
-            center(
-                ui,
-                tab.center(),
-                label,
-                15.,
-                if active { INK } else { MUTED },
-            );
-        }
+        workspace::apply(ui);
+        let icons = [
+            ico::FAN,
+            ico::FADERS,
+            ico::CROSSHAIR,
+            ico::PLUGS,
+            ico::CHART_BAR,
+            ico::BROADCAST,
+            ico::LIGHTNING,
+            ico::GAME_CONTROLLER,
+        ];
+        let labels: Vec<_> = icons.into_iter().zip(TABS).collect();
+        let chosen = workspace::tabs(ui, r, "equipment", &labels, self.panel_ui.tab);
         if self.panel_ui.tab != chosen {
             self.panels.leave(&mut self.monitor);
             self.panel_ui.cancel_pending();
             self.panel_ui.tab = chosen;
+            self.panel_ui.feedback_only = false;
+            self.panel_ui.drive_settings = false;
+            self.panel_ui.feedback_table = false;
+            self.panel_ui.selected_output = 0;
         }
         let bounds = rect(
             r.left() + 22.,
-            r.top() + 67.,
+            r.top() + 79.,
             r.width() - 44.,
-            r.height() - 73.,
+            r.height() - 92.,
         );
         let mut body = ui.new_child(
             UiBuilder::new()
@@ -111,12 +100,7 @@ impl App {
                 .max_rect(bounds),
         );
         body.set_clip_rect(bounds);
-        body.spacing_mut().item_spacing = vec2(11., 9.);
-        body.spacing_mut().button_padding = vec2(11., 6.);
-        body.style_mut().visuals.widgets.inactive.weak_bg_fill = WHITE;
-        body.style_mut().visuals.widgets.inactive.bg_stroke =
-            Stroke::new(1_f32, Color32::from_gray(209));
-        body.style_mut().visuals.widgets.inactive.corner_radius = CornerRadius::same(14);
+        body.spacing_mut().item_spacing = vec2(11., 12.);
         // 零输出与停止按钮始终保留在表格滚动区域之外。
         if chosen <= 1 {
             self.drive_page(
@@ -147,6 +131,10 @@ impl App {
 }
 
 impl PanelUi {
+    #[cfg(feature = "preview")]
+    pub(super) fn set_preview(&mut self, v: usize) {
+        self.tab = v.min(7);
+    }
     pub(super) fn cancel_pending(&mut self) {
         self.confirm = None;
         self.remote.confirm = false;
@@ -155,27 +143,14 @@ impl PanelUi {
 }
 
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(FontId::new(17., FontFamily::Name(STRONG.into())))
-            .color(INK),
-    );
+    workspace::title(ui, title);
 }
-
 fn note(ui: &mut Ui, s: impl ToString) {
-    ui.label(RichText::new(s.to_string()).size(13.).color(MUTED));
+    workspace::caption(ui, s);
 }
 fn primary(ui: &mut Ui, enabled: bool, label: &str) -> bool {
-    ui.add_enabled(
-        enabled,
-        Button::new(RichText::new(label).color(WHITE))
-            .fill(INK)
-            .stroke(Stroke::NONE)
-            .corner_radius(18),
-    )
-    .clicked()
+    workspace::action(ui, enabled, label, true).clicked()
 }
-
 fn grid(ui: &mut Ui, key: &str, names: &[&str], f: impl FnOnce(&mut Ui)) {
     ScrollArea::horizontal()
         .id_salt(("grid", key))
@@ -183,11 +158,11 @@ fn grid(ui: &mut Ui, key: &str, names: &[&str], f: impl FnOnce(&mut Ui)) {
         .show(ui, |ui| {
             Grid::new(("table", key))
                 .striped(true)
-                .min_row_height(29.)
+                .min_row_height(37.)
                 .spacing([20., 6.])
                 .show(ui, |ui| {
                     for label in names {
-                        ui.label(RichText::new(*label).size(13.).color(MUTED));
+                        ui.label(RichText::new(*label).size(14.).color(MUTED));
                     }
                     ui.end_row();
                     f(ui);
@@ -199,7 +174,8 @@ fn choose_node(ui: &mut Ui, id: &str, m: &Monitor, dst: &mut u8) {
     ui.label("目标节点");
     ui.add(DragValue::new(dst).range(1..=127));
     ComboBox::from_id_salt(id)
-        .width(223.)
+        .width(216.)
+        .truncate()
         .selected_text(m.nodes.get(dst).map_or("选择在线节点", |n| n.label()))
         .show_ui(ui, |ui| {
             for (&key, n) in &m.nodes {

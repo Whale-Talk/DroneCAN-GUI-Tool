@@ -267,7 +267,7 @@ impl Bus {
                 self.rate.back().map_or(0., |p| p[1]),
                 visible.len()
             ));
-            if ui.button("导出 CSV").clicked() {
+            if file_action(ui, "导出 CSV").clicked() {
                 let mut csv =
                     String::from("\u{feff}方向,时间,帧类型,CAN ID,Hex,ASCII,源,目标,类型\n");
                 for &idx in visible.iter().rev() {

@@ -232,3 +232,43 @@ fn changing_bus_clears_previous_snapshots_before_new_frames() {
     assert_eq!(app.monitor.nodes.len(), 1);
     assert!(app.monitor.nodes.contains_key(&19));
 }
+
+#[test]
+fn node_shortcuts_scope_the_target_and_filter_does_not_retarget() {
+    let c = Context::default();
+    let mut app = App::new(&c);
+    app.replay.paused = true;
+    app.navigate(5);
+    render(&c, &mut app, vec![]);
+    // 点击第二行，切换到 GNSS 节点。
+    click(&c, &mut app, 336., 344.);
+    assert_eq!(app.selected, 42);
+    // 仅显示告警，在用户选中前不能隐式更换目标。
+    click(&c, &mut app, 451., 158.);
+    assert_eq!(app.selected, 42);
+    click(&c, &mut app, 336., 263.);
+    assert_eq!(app.selected, 83);
+    click(&c, &mut app, 1156., 175.);
+    assert_eq!(app.page, 1);
+    assert_eq!(app.node_filter, Some(83));
+    assert!(app.link.is_none() && app.monitor.pending.is_empty());
+}
+
+#[test]
+fn offline_drive_rows_setpoint_reset_and_detail_are_linked() {
+    let c = Context::default();
+    let mut app = App::new(&c);
+    app.replay.paused = true;
+    app.navigate(6);
+    render(&c, &mut app, vec![]);
+    click(&c, &mut app, 254., 414.);
+    click(&c, &mut app, 568., 414.);
+    assert_ne!(app.panels.drive.esc[1], 0);
+    assert_eq!(app.panels.drive.esc[0], 0);
+    click(&c, &mut app, 961., 414.);
+    assert_eq!(app.panels.drive.esc[1], 0);
+    click(&c, &mut app, 1150., 433.);
+    assert_eq!(app.page, 2);
+    assert!(app.signal.contains("#52"));
+    assert!(app.link.is_none() && app.monitor.pending.is_empty());
+}

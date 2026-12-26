@@ -7,6 +7,9 @@ pub const RATES: [u16; 9] = [500, 250, 200, 100, 50, 20, 10, 1, 0];
 #[derive(Default)]
 pub struct Esc {
     pub last: f64,
+    pub rpm_at: Option<f64>,
+    pub power_at: Option<f64>,
+    pub temperatures_at: Option<f64>,
     pub throttle: Option<u8>,
     pub rpm: Option<u16>,
     pub pwm: Option<u16>,
@@ -155,6 +158,7 @@ impl Hobbywing {
             }
             (None, 20050, 6) => {
                 let unit = self.units.entry(id).or_default();
+                unit.rpm_at = Some(r.t);
                 unit.rpm = Some(u16::from_le_bytes([b[0], b[1]]));
                 unit.pwm = Some(u16::from_le_bytes([b[2], b[3]]));
                 unit.ccw = Some(b[5] & 64 != 0);
@@ -162,6 +166,7 @@ impl Hobbywing {
             }
             (None, 20051, 5) => {
                 let unit = self.units.entry(id).or_default();
+                unit.power_at = Some(r.t);
                 unit.voltage = Some(i16::from_le_bytes([b[0], b[1]]) as f32 * 0.1);
                 unit.current = Some(i16::from_le_bytes([b[2], b[3]]) as f32 * 0.1);
                 unit.temperature = Some(b[4]);
@@ -169,6 +174,7 @@ impl Hobbywing {
             }
             (None, 20052, 3) => {
                 let unit = self.units.entry(id).or_default();
+                unit.temperatures_at = Some(r.t);
                 unit.temperatures = Some([b[0], b[1], b[2]]);
                 unit.last = r.t;
             }
@@ -220,6 +226,20 @@ impl Hobbywing {
 mod tests {
     use super::*;
     use crate::panels::tests::{row, unhex};
+    #[test]
+    fn one_status_stream_does_not_refresh_another() {
+        let mut hw = Hobbywing::default();
+        let m = Monitor::default();
+        let mut rpm = row(20050, "340000000000");
+        rpm.t = 1.;
+        hw.receive(&m, &rpm);
+        let mut power = row(20051, "0000000000");
+        power.t = 9.;
+        hw.receive(&m, &power);
+        assert_eq!(hw.units[&51].rpm_at, Some(1.));
+        assert_eq!(hw.units[&51].power_at, Some(9.));
+        assert_eq!(hw.units[&51].temperatures_at, None);
+    }
     #[test]
     fn all_settings_match_vendor_dsdl() {
         let e = Esc {

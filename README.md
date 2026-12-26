@@ -3,7 +3,9 @@
 [![Windows 和 Linux 检查](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml/badge.svg)](https://github.com/Whale-Talk/DroneCAN-GUI-Tool/actions/workflows/windows.yml)
 [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-中文桌面工具，使用 Rust 和 egui 实现。v0.2.0 保留黑白工作区与彩色消息，并增加节点管理、八个设备面板和可并排使用的调试窗口。双击启动后进入离线演示，无需 Python、Qt 或浏览器。
+中文桌面工具，使用 Rust 和 egui 实现。v0.2.1 重做了节点管理与八个设备面板，可直接筛选异常节点、核对参数差异，并在调节通道时同步查看反馈。双击启动后进入离线演示，无需 Python、Qt 或浏览器。
+
+[查看 12 个页面和操作快捷键](docs/workspaces.md) · [参数草稿与复核](docs/parameters.png) · [电调给定与反馈](docs/equipment.png)
 
 这是独立项目。功能基线为 [DroneCAN GUI Tool v1.2.28](https://github.com/DroneCAN/gui_tool/tree/v1.2.28)，通信遵循 DroneCAN v0 及[原有 DSDL 类型定义](https://github.com/DroneCAN/DSDL)。软件实现、参考报文互操作、物理设备验收分别记录在[功能对照与验证](docs/compatibility.md)中。
 

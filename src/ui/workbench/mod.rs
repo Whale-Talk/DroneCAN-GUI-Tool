@@ -59,6 +59,14 @@ fn tool_window<T>(
 fn edit(ui: &mut Ui, s: &mut String, w: f32, hint: &str) -> Response {
     ui.add(TextEdit::singleline(s).hint_text(hint).desired_width(w))
 }
+fn file_action(ui: &mut Ui, label: &str) -> Response {
+    let sending = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(Id::new("drive_output_running")))
+        .unwrap_or(false);
+    ui.add_enabled(!sending, Button::new(label))
+        .on_disabled_hover_text("请先停止广播，再打开文件对话框")
+}
 fn save_text(name: &str, text: &str) -> Result<(), String> {
     if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
         std::fs::write(path, text).map_err(|e| e.to_string())?
